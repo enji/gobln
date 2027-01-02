@@ -10,44 +10,41 @@ static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
-    let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!(
-        "gobln_opt_res_comb_{tag}_{}_{id}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+  let dir = std::env::temp_dir().join(format!("gobln_opt_res_comb_{tag}_{}_{id}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).expect("create temp dir");
+  dir
 }
 
 fn gob_binary() -> &'static PathBuf {
-    GOB_BIN.get_or_init(|| {
-        if let Some(p) = std::env::var_os("GOB_BIN") {
-            return PathBuf::from(p);
-        }
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let release = dir.join("target/release/gob");
-        if release.is_file() {
-            return release;
-        }
-        dir.join("target/debug/gob")
-    })
+  GOB_BIN.get_or_init(|| {
+    if let Some(p) = std::env::var_os("GOB_BIN") {
+      return PathBuf::from(p);
+    }
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let release = dir.join("target/release/gob");
+    if release.is_file() {
+      return release;
+    }
+    dir.join("target/debug/gob")
+  })
 }
 
 fn run_exec(src: &PathBuf, target: &str) -> std::process::Output {
-    Command::new(gob_binary())
-        .args(["exec", "--no-cache", "--target", target, src.to_str().unwrap()])
-        .output()
-        .expect("run gob exec")
+  Command::new(gob_binary())
+    .args(["exec", "--no-cache", "--target", target, src.to_str().unwrap()])
+    .output()
+    .expect("run gob exec")
 }
 
 #[test]
 fn option_and_result_combinators_parity() {
-    let dir = fresh_temp_dir("parity");
-    let src = dir.join("combinators.gob");
-    fs::write(
-        &src,
-        r#"
+  let dir = fresh_temp_dir("parity");
+  let src = dir.join("combinators.gob");
+  fs::write(
+    &src,
+    r#"
 enum Msg derive(Eq, Show) {
   Draft(String),
   Toggle(i64),
@@ -168,45 +165,39 @@ fn main() with(Console) {
   Console::println("ok");
 }
 "#,
-    )
-    .unwrap();
+  )
+  .unwrap();
 
-    for tgt in ["llvm", "wasi"] {
-        let out = run_exec(&src, tgt);
-        assert!(
-            out.status.success(),
-            "target={tgt} failed:\nstderr={}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "ok\n");
-    }
-    let _ = fs::remove_dir_all(&dir);
+  for tgt in ["llvm", "wasi"] {
+    let out = run_exec(&src, tgt);
+    assert!(
+      out.status.success(),
+      "target={tgt} failed:\nstderr={}",
+      String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ok\n");
+  }
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn unwrap_or_remains_rejected_with_get_or_hint() {
-    let dir = fresh_temp_dir("no_unwrap_or");
-    let src = dir.join("unwrap.gob");
-    fs::write(
-        &src,
-        r#"
+  let dir = fresh_temp_dir("no_unwrap_or");
+  let src = dir.join("unwrap.gob");
+  fs::write(
+    &src,
+    r#"
 fn main() {
   let x: Option[i64] = Some(1);
   let _y = x.unwrap_or(0);
 }
 "#,
-    )
-    .unwrap();
+  )
+  .unwrap();
 
-    let out = Command::new(gob_binary())
-        .args(["check", src.to_str().unwrap()])
-        .output()
-        .expect("run gob check");
-    assert!(!out.status.success(), "unwrap_or should remain rejected");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("get_or"),
-        "expected get_or hint in stderr, got:\n{stderr}"
-    );
-    let _ = fs::remove_dir_all(&dir);
+  let out = Command::new(gob_binary()).args(["check", src.to_str().unwrap()]).output().expect("run gob check");
+  assert!(!out.status.success(), "unwrap_or should remain rejected");
+  let stderr = String::from_utf8_lossy(&out.stderr);
+  assert!(stderr.contains("get_or"), "expected get_or hint in stderr, got:\n{stderr}");
+  let _ = fs::remove_dir_all(&dir);
 }

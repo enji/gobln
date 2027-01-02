@@ -8,32 +8,29 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+  PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
 fn gob_bin() -> PathBuf {
-    if let Some(p) = std::env::var_os("GOB_BIN") {
-        return PathBuf::from(p);
-    }
-    workspace_root().join("target/release/gob")
+  if let Some(p) = std::env::var_os("GOB_BIN") {
+    return PathBuf::from(p);
+  }
+  workspace_root().join("target/release/gob")
 }
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
-    let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!(
-        "gobln_web_dom_tea_{tag}_{}_{id}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+  let dir = std::env::temp_dir().join(format!("gobln_web_dom_tea_{tag}_{}_{id}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).expect("create temp dir");
+  dir
 }
 
 #[test]
 fn e2e_web_dom_and_tea_native_wasi_parity() {
-    let dir = fresh_temp_dir("parity");
-    let src_path = dir.join("app.gob");
-    let src = r#"
+  let dir = fresh_temp_dir("parity");
+  let src_path = dir.join("app.gob");
+  let src = r#"
 use web::dom::{
   main,
   div,
@@ -97,58 +94,58 @@ fn main() with(Console) {
   Console::println(html);
 }
 "#;
-    fs::write(&src_path, src).expect("write app.gob");
+  fs::write(&src_path, src).expect("write app.gob");
 
-    let gob = gob_bin();
-    let expected = concat!(
-        "<main id=\"app\" class=\"counter\">",
-        "<header><h1>Counter</h1></header>",
-        "<section>",
-        "<p class=\"value\">count=42</p>",
-        "<p class=\"xss\" data-raw=\"&lt;script&gt;&amp;&quot;&#39;\">&lt;script&gt;&amp;&quot;&#39;</p>",
-        "<button disabled>+1</button>",
-        "<button>-1</button>",
-        "</section>",
-        "<div><h2>List</h2><h3>Sub</h3><ul><li><span><a href=\"/?a=1&amp;b=2\">link</a></span></li></ul></div>",
-        "<footer>done</footer>",
-        "</main>\n",
-    );
+  let gob = gob_bin();
+  let expected = concat!(
+    "<main id=\"app\" class=\"counter\">",
+    "<header><h1>Counter</h1></header>",
+    "<section>",
+    "<p class=\"value\">count=42</p>",
+    "<p class=\"xss\" data-raw=\"&lt;script&gt;&amp;&quot;&#39;\">&lt;script&gt;&amp;&quot;&#39;</p>",
+    "<button disabled>+1</button>",
+    "<button>-1</button>",
+    "</section>",
+    "<div><h2>List</h2><h3>Sub</h3><ul><li><span><a href=\"/?a=1&amp;b=2\">link</a></span></li></ul></div>",
+    "<footer>done</footer>",
+    "</main>\n",
+  );
 
-    let native_out = Command::new(&gob)
-        .args(["exec", "--target", "llvm", src_path.to_str().unwrap()])
-        .output()
-        .expect("run gob exec --target llvm");
-    assert!(
-        native_out.status.success(),
-        "native execution failed:\nstdout={}\nstderr={}",
-        String::from_utf8_lossy(&native_out.stdout),
-        String::from_utf8_lossy(&native_out.stderr)
-    );
-    let native_stdout = String::from_utf8(native_out.stdout).expect("native stdout utf-8");
-    assert_eq!(native_stdout, expected, "native HTML mismatch");
+  let native_out = Command::new(&gob)
+    .args(["exec", "--target", "llvm", src_path.to_str().unwrap()])
+    .output()
+    .expect("run gob exec --target llvm");
+  assert!(
+    native_out.status.success(),
+    "native execution failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&native_out.stdout),
+    String::from_utf8_lossy(&native_out.stderr)
+  );
+  let native_stdout = String::from_utf8(native_out.stdout).expect("native stdout utf-8");
+  assert_eq!(native_stdout, expected, "native HTML mismatch");
 
-    let wasi_out = Command::new(&gob)
-        .args(["exec", "--target", "wasi", src_path.to_str().unwrap()])
-        .output()
-        .expect("run gob exec --target wasi");
-    assert!(
-        wasi_out.status.success(),
-        "wasi execution failed:\nstdout={}\nstderr={}",
-        String::from_utf8_lossy(&wasi_out.stdout),
-        String::from_utf8_lossy(&wasi_out.stderr)
-    );
-    let wasi_stdout = String::from_utf8(wasi_out.stdout).expect("wasi stdout utf-8");
-    assert_eq!(wasi_stdout, expected, "wasi HTML mismatch");
-    assert_eq!(native_stdout, wasi_stdout, "native/wasi byte parity mismatch");
+  let wasi_out = Command::new(&gob)
+    .args(["exec", "--target", "wasi", src_path.to_str().unwrap()])
+    .output()
+    .expect("run gob exec --target wasi");
+  assert!(
+    wasi_out.status.success(),
+    "wasi execution failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&wasi_out.stdout),
+    String::from_utf8_lossy(&wasi_out.stderr)
+  );
+  let wasi_stdout = String::from_utf8(wasi_out.stdout).expect("wasi stdout utf-8");
+  assert_eq!(wasi_stdout, expected, "wasi HTML mismatch");
+  assert_eq!(native_stdout, wasi_stdout, "native/wasi byte parity mismatch");
 
-    let _ = fs::remove_dir_all(&dir);
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn e2e_web_dom_disabled_false_omits_attr_and_empty_renders_blank() {
-    let dir = fresh_temp_dir("disabled_empty");
-    let src_path = dir.join("app.gob");
-    let src = r#"
+  let dir = fresh_temp_dir("disabled_empty");
+  let src_path = dir.join("app.gob");
+  let src = r#"
 use web::dom::{button, disabled, empty, text, render_html};
 
 fn main() with(Console) {
@@ -157,34 +154,34 @@ fn main() with(Console) {
   Console::println(render_html(button([disabled(true)], [text("no")])));
 }
 "#;
-    fs::write(&src_path, src).expect("write app.gob");
+  fs::write(&src_path, src).expect("write app.gob");
 
-    let gob = gob_bin();
-    for target in ["llvm", "wasi"] {
-        let out = Command::new(&gob)
-            .args(["exec", "--target", target, src_path.to_str().unwrap()])
-            .output()
-            .unwrap_or_else(|e| panic!("gob exec --target {target} failed: {e}"));
-        assert!(
-            out.status.success(),
-            "target {target} failed:\nstderr={}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout),
-            "[]\n<button>ok</button>\n<button disabled>no</button>\n",
-            "unexpected output for target {target}"
-        );
-    }
+  let gob = gob_bin();
+  for target in ["llvm", "wasi"] {
+    let out = Command::new(&gob)
+      .args(["exec", "--target", target, src_path.to_str().unwrap()])
+      .output()
+      .unwrap_or_else(|e| panic!("gob exec --target {target} failed: {e}"));
+    assert!(
+      out.status.success(),
+      "target {target} failed:\nstderr={}",
+      String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+      String::from_utf8_lossy(&out.stdout),
+      "[]\n<button>ok</button>\n<button disabled>no</button>\n",
+      "unexpected output for target {target}"
+    );
+  }
 
-    let _ = fs::remove_dir_all(&dir);
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn e2e_web_dom_anchor_and_keyed_list_native_wasi_parity() {
-    let dir = fresh_temp_dir("slots");
-    let src_path = dir.join("slots.gob");
-    let src = r#"
+  let dir = fresh_temp_dir("slots");
+  let src_path = dir.join("slots.gob");
+  let src = r#"
 use web::dom::{div, ul, li, p, class, text, when, switch_branch, each_keyed, render_html};
 
 type Todo = (id: String, title: String);
@@ -223,47 +220,47 @@ fn main() with(Console) {
   Console::println(render_slots(todos));
 }
 "#;
-    fs::write(&src_path, src).expect("write slots.gob");
+  fs::write(&src_path, src).expect("write slots.gob");
 
-    let expected = concat!(
-        "<div>",
-        "<!--when:loading:true--><p class=\"loading\">Updating...</p><!--/when:loading-->",
-        "<!--when:loading:false--><!--/when:loading-->",
-        "<!--when:err:some--><p class=\"error\">boom</p><!--/when:err-->",
-        "<ul>",
-        "<!--each:todos-->",
-        "<!--key:t-1--><li>Buy milk &amp; eggs</li><!--/key:t-1-->",
-        "<!--key:t--&gt;2--><li>&lt;script&gt;alert(1)&lt;/script&gt;</li><!--/key:t--&gt;2-->",
-        "<!--/each:todos-->",
-        "</ul>",
-        "</div>\n",
-    );
+  let expected = concat!(
+    "<div>",
+    "<!--when:loading:true--><p class=\"loading\">Updating...</p><!--/when:loading-->",
+    "<!--when:loading:false--><!--/when:loading-->",
+    "<!--when:err:some--><p class=\"error\">boom</p><!--/when:err-->",
+    "<ul>",
+    "<!--each:todos-->",
+    "<!--key:t-1--><li>Buy milk &amp; eggs</li><!--/key:t-1-->",
+    "<!--key:t--&gt;2--><li>&lt;script&gt;alert(1)&lt;/script&gt;</li><!--/key:t--&gt;2-->",
+    "<!--/each:todos-->",
+    "</ul>",
+    "</div>\n",
+  );
 
-    let gob = gob_bin();
-    let native_out = Command::new(&gob)
-        .args(["exec", "--target", "llvm", src_path.to_str().unwrap()])
-        .output()
-        .expect("run slots native");
-    assert!(
-        native_out.status.success(),
-        "native failed:\nstderr={}",
-        String::from_utf8_lossy(&native_out.stderr)
-    );
-    let native_stdout = String::from_utf8(native_out.stdout).expect("native utf-8");
-    assert_eq!(native_stdout, expected, "native slot HTML mismatch");
+  let gob = gob_bin();
+  let native_out = Command::new(&gob)
+    .args(["exec", "--target", "llvm", src_path.to_str().unwrap()])
+    .output()
+    .expect("run slots native");
+  assert!(
+    native_out.status.success(),
+    "native failed:\nstderr={}",
+    String::from_utf8_lossy(&native_out.stderr)
+  );
+  let native_stdout = String::from_utf8(native_out.stdout).expect("native utf-8");
+  assert_eq!(native_stdout, expected, "native slot HTML mismatch");
 
-    let wasi_out = Command::new(&gob)
-        .args(["exec", "--target", "wasi", src_path.to_str().unwrap()])
-        .output()
-        .expect("run slots wasi");
-    assert!(
-        wasi_out.status.success(),
-        "wasi failed:\nstderr={}",
-        String::from_utf8_lossy(&wasi_out.stderr)
-    );
-    let wasi_stdout = String::from_utf8(wasi_out.stdout).expect("wasi utf-8");
-    assert_eq!(wasi_stdout, expected, "wasi slot HTML mismatch");
-    assert_eq!(native_stdout, wasi_stdout, "native/wasi byte parity mismatch");
+  let wasi_out = Command::new(&gob)
+    .args(["exec", "--target", "wasi", src_path.to_str().unwrap()])
+    .output()
+    .expect("run slots wasi");
+  assert!(
+    wasi_out.status.success(),
+    "wasi failed:\nstderr={}",
+    String::from_utf8_lossy(&wasi_out.stderr)
+  );
+  let wasi_stdout = String::from_utf8(wasi_out.stdout).expect("wasi utf-8");
+  assert_eq!(wasi_stdout, expected, "wasi slot HTML mismatch");
+  assert_eq!(native_stdout, wasi_stdout, "native/wasi byte parity mismatch");
 
-    let _ = fs::remove_dir_all(&dir);
+  let _ = fs::remove_dir_all(&dir);
 }

@@ -22,131 +22,109 @@ static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 #[derive(Debug)]
 struct ProcExit(i32);
 impl std::fmt::Display for ProcExit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "proc_exit({})", self.0)
-    }
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "proc_exit({})", self.0)
+  }
 }
 impl std::error::Error for ProcExit {}
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
-    let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir =
-        std::env::temp_dir().join(format!("gobln_arena_rc_{tag}_{}_{id}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+  let dir = std::env::temp_dir().join(format!("gobln_arena_rc_{tag}_{}_{id}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).expect("create temp dir");
+  dir
 }
 
 fn gob_binary() -> &'static PathBuf {
-    GOB_BIN.get_or_init(|| {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let rt_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-runtime"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("build gobln-runtime");
-        assert!(rt_status.success());
-        let cli_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("build gob");
-        assert!(cli_status.success());
-        manifest_dir.join("target/debug/gob")
-    })
+  GOB_BIN.get_or_init(|| {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let rt_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-runtime"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("build gobln-runtime");
+    assert!(rt_status.success());
+    let cli_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("build gob");
+    assert!(cli_status.success());
+    manifest_dir.join("target/debug/gob")
+  })
 }
 
 fn run_wasm_checked(src: &str) -> (i32, String, i32) {
-    let owned = src.to_string();
-    std::thread::Builder::new()
-        .stack_size(8 * 1024 * 1024)
-        .spawn(move || {
-            let ast = parse_source("arena_rc.gob", &owned).expect("parse ok");
-            let typed = check_program("arena_rc.gob", &owned, &ast).expect("typeck ok");
-            let ir = lower_program(&typed);
-            let wasm = emit_wasm(&ir);
-            wasmparser::Validator::new()
-                .validate_all(&wasm)
-                .expect("valid wasm");
+  let owned = src.to_string();
+  std::thread::Builder::new()
+    .stack_size(8 * 1024 * 1024)
+    .spawn(move || {
+      let ast = parse_source("arena_rc.gob", &owned).expect("parse ok");
+      let typed = check_program("arena_rc.gob", &owned, &ast).expect("typeck ok");
+      let ir = lower_program(&typed);
+      let wasm = emit_wasm(&ir);
+      wasmparser::Validator::new().validate_all(&wasm).expect("valid wasm");
 
-            let engine = Engine::default();
-            let module = Module::new(&engine, &wasm).expect("load wasm");
-            let mut linker = Linker::new(&engine);
-            linker
-                .func_wrap(
-                    "wasi_snapshot_preview1",
-                    "fd_write",
-                    |mut caller: Caller<'_, Vec<u8>>,
-                     fd: i32,
-                     iovs: i32,
-                     iovs_len: i32,
-                     nwritten: i32|
-                     -> i32 {
-                        if fd != 1 && fd != 2 {
-                            return 8;
-                        }
-                        let mem = caller.get_export("memory").unwrap().into_memory().unwrap();
-                        let mut total = 0u32;
-                        for i in 0..iovs_len {
-                            let base = (iovs + i * 8) as usize;
-                            let ptr = u32::from_le_bytes(
-                                mem.data(&caller)[base..base + 4].try_into().unwrap(),
-                            ) as usize;
-                            let len = u32::from_le_bytes(
-                                mem.data(&caller)[base + 4..base + 8].try_into().unwrap(),
-                            ) as usize;
-                            if fd == 1 {
-                                let bytes = mem.data(&caller)[ptr..ptr + len].to_vec();
-                                caller.data_mut().extend_from_slice(&bytes);
-                            }
-                            total += len as u32;
-                        }
-                        mem.data_mut(&mut caller)[nwritten as usize..nwritten as usize + 4]
-                            .copy_from_slice(&total.to_le_bytes());
-                        0
-                    },
-                )
-                .unwrap();
-            linker
-                .func_wrap(
-                    "wasi_snapshot_preview1",
-                    "proc_exit",
-                    |_caller: Caller<'_, Vec<u8>>, code: i32| -> Result<(), wasmtime::Error> {
-                        Err(wasmtime::Error::new(ProcExit(code)))
-                    },
-                )
-                .unwrap();
+      let engine = Engine::default();
+      let module = Module::new(&engine, &wasm).expect("load wasm");
+      let mut linker = Linker::new(&engine);
+      linker
+        .func_wrap(
+          "wasi_snapshot_preview1",
+          "fd_write",
+          |mut caller: Caller<'_, Vec<u8>>, fd: i32, iovs: i32, iovs_len: i32, nwritten: i32| -> i32 {
+            if fd != 1 && fd != 2 {
+              return 8;
+            }
+            let mem = caller.get_export("memory").unwrap().into_memory().unwrap();
+            let mut total = 0u32;
+            for i in 0..iovs_len {
+              let base = (iovs + i * 8) as usize;
+              let ptr = u32::from_le_bytes(mem.data(&caller)[base..base + 4].try_into().unwrap()) as usize;
+              let len = u32::from_le_bytes(mem.data(&caller)[base + 4..base + 8].try_into().unwrap()) as usize;
+              if fd == 1 {
+                let bytes = mem.data(&caller)[ptr..ptr + len].to_vec();
+                caller.data_mut().extend_from_slice(&bytes);
+              }
+              total += len as u32;
+            }
+            mem.data_mut(&mut caller)[nwritten as usize..nwritten as usize + 4].copy_from_slice(&total.to_le_bytes());
+            0
+          },
+        )
+        .unwrap();
+      linker
+        .func_wrap(
+          "wasi_snapshot_preview1",
+          "proc_exit",
+          |_caller: Caller<'_, Vec<u8>>, code: i32| -> Result<(), wasmtime::Error> {
+            Err(wasmtime::Error::new(ProcExit(code)))
+          },
+        )
+        .unwrap();
 
-            let mut store = Store::new(&engine, Vec::new());
-            let instance = linker
-                .instantiate(&mut store, &module)
-                .expect("instantiate");
-            let start = instance
-                .get_typed_func::<(), ()>(&mut store, "_start")
-                .unwrap();
-            let live_fn = instance
-                .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
-                .unwrap();
-            let code = match start.call(&mut store, ()) {
-                Ok(()) => 0,
-                Err(err) => err
-                    .downcast_ref::<ProcExit>()
-                    .map(|p| p.0)
-                    .unwrap_or_else(|| panic!("trap: {err}")),
-            };
-            let live = live_fn.call(&mut store, ()).unwrap();
-            let out = String::from_utf8(store.into_data()).unwrap();
-            (code, out, live)
-        })
-        .unwrap()
-        .join()
-        .unwrap()
+      let mut store = Store::new(&engine, Vec::new());
+      let instance = linker.instantiate(&mut store, &module).expect("instantiate");
+      let start = instance.get_typed_func::<(), ()>(&mut store, "_start").unwrap();
+      let live_fn = instance.get_typed_func::<(), i32>(&mut store, "__gob_live_allocs").unwrap();
+      let code = match start.call(&mut store, ()) {
+        Ok(()) => 0,
+        Err(err) => err.downcast_ref::<ProcExit>().map(|p| p.0).unwrap_or_else(|| panic!("trap: {err}")),
+      };
+      let live = live_fn.call(&mut store, ()).unwrap();
+      let out = String::from_utf8(store.into_data()).unwrap();
+      (code, out, live)
+    })
+    .unwrap()
+    .join()
+    .unwrap()
 }
 
 #[test]
 fn arena_rc_lifecycle_cow_escaping_get_and_empty_drop_dual_backend() {
-    let uses = "use std::collections::arena::{self, Arena, Id};";
-    let body = r#"
+  let uses = "use std::collections::arena::{self, Arena, Id};";
+  let body = r#"
 type Named = (label: String, xs: Vec[i64]);
 
 fn escape_arena_get(i: i64) -> String {
@@ -214,21 +192,21 @@ fn run_all() with(Console) {
   Console::println("{e_ok}|{s_alias}|{s_new}|{s_self}|{esc}|{n_a}|{n_b}|{n_len}|{o_s}|{arr_l}");
 }
 "#;
-    let expected = "true|s0-1|s0-new-3|s1-2|esc-77|n0-1|n0-upd-3|2|opt-2|1\n";
-    let wasm_src = format!("{uses}\n{body}\nfn main() with(Console) {{ run_all(); }}\n");
-    let (wcode, wout, wlive) = run_wasm_checked(&wasm_src);
-    assert_eq!(wcode, 0, "wasm exited {wcode}, out={wout}");
-    assert_eq!(wout, expected, "wasm stdout mismatch");
-    assert_eq!(wlive, 0, "wasm leaked {wlive} allocations");
+  let expected = "true|s0-1|s0-new-3|s1-2|esc-77|n0-1|n0-upd-3|2|opt-2|1\n";
+  let wasm_src = format!("{uses}\n{body}\nfn main() with(Console) {{ run_all(); }}\n");
+  let (wcode, wout, wlive) = run_wasm_checked(&wasm_src);
+  assert_eq!(wcode, 0, "wasm exited {wcode}, out={wout}");
+  assert_eq!(wout, expected, "wasm stdout mismatch");
+  assert_eq!(wlive, 0, "wasm leaked {wlive} allocations");
 
-    let ast = parse_source("arena_rc.gob", &wasm_src).expect("parse ok");
-    let typed = check_program("arena_rc.gob", &wasm_src, &ast).expect("typeck ok");
-    let ir = lower_program(&typed);
-    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
-    let _ = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("LLVM opt -O2 must pass");
+  let ast = parse_source("arena_rc.gob", &wasm_src).expect("parse ok");
+  let typed = check_program("arena_rc.gob", &wasm_src, &ast).expect("typeck ok");
+  let ir = lower_program(&typed);
+  let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  let _ = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("LLVM opt -O2 must pass");
 
-    let native_src = format!(
-        r#"{uses}
+  let native_src = format!(
+    r#"{uses}
 extern "C" {{
   fn gob_alloc_telemetry_enabled() -> i32;
   fn gob_get_live_allocs() -> i64;
@@ -246,22 +224,15 @@ fn main() with(Console, Ffi) {{
   }}
 }}
 "#
-    );
-    let bin = gob_binary();
-    let dir = fresh_temp_dir("lifecycle");
-    let file = dir.join("lifecycle.gob");
-    fs::write(&file, native_src).unwrap();
-    let out = Command::new(bin)
-        .args(["exec", "--no-cache", "--target", "native"])
-        .arg(&file)
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.success(),
-        "native failed:\nstdout={stdout}\nstderr={stderr}"
-    );
-    assert_eq!(stdout, format!("{expected}NATIVE_ZERO_LEAK\n"));
-    let _ = fs::remove_dir_all(&dir);
+  );
+  let bin = gob_binary();
+  let dir = fresh_temp_dir("lifecycle");
+  let file = dir.join("lifecycle.gob");
+  fs::write(&file, native_src).unwrap();
+  let out = Command::new(bin).args(["exec", "--no-cache", "--target", "native"]).arg(&file).output().unwrap();
+  let stdout = String::from_utf8_lossy(&out.stdout);
+  let stderr = String::from_utf8_lossy(&out.stderr);
+  assert!(out.status.success(), "native failed:\nstdout={stdout}\nstderr={stderr}");
+  assert_eq!(stdout, format!("{expected}NATIVE_ZERO_LEAK\n"));
+  let _ = fs::remove_dir_all(&dir);
 }

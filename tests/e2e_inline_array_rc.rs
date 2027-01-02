@@ -21,138 +21,116 @@ static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 struct ProcExit(i32);
 
 impl std::fmt::Display for ProcExit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "proc_exit({})", self.0)
-    }
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "proc_exit({})", self.0)
+  }
 }
 
 impl std::error::Error for ProcExit {}
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
-    let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("gobln_arr_rc_{tag}_{}_{id}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+  let dir = std::env::temp_dir().join(format!("gobln_arr_rc_{tag}_{}_{id}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).expect("create temp dir");
+  dir
 }
 
 fn gob_binary() -> &'static PathBuf {
-    GOB_BIN.get_or_init(|| {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let rt_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-runtime"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("build gobln-runtime");
-        assert!(rt_status.success());
-        let cli_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("build gob");
-        assert!(cli_status.success());
-        manifest_dir.join("target/debug/gob")
-    })
+  GOB_BIN.get_or_init(|| {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let rt_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-runtime"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("build gobln-runtime");
+    assert!(rt_status.success());
+    let cli_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("build gob");
+    assert!(cli_status.success());
+    manifest_dir.join("target/debug/gob")
+  })
 }
 
 fn compile_ir(src: &str) -> IrModule {
-    let ast = parse_source("test.gob", src).expect("parse ok");
-    let typed =
-        check_program("test.gob", src, &ast).unwrap_or_else(|e| panic!("typeck failed: {e:?}"));
-    lower_program(&typed)
+  let ast = parse_source("test.gob", src).expect("parse ok");
+  let typed = check_program("test.gob", src, &ast).unwrap_or_else(|e| panic!("typeck failed: {e:?}"));
+  lower_program(&typed)
 }
 
 fn run_wasm_checked(src: &str) -> (i32, String, i32) {
-    let ir = compile_ir(src);
-    let wasm_bytes = emit_wasm(&ir);
-    wasmparser::Validator::new()
-        .validate_all(&wasm_bytes)
-        .expect("emitted .wasm must pass wasmparser validation");
+  let ir = compile_ir(src);
+  let wasm_bytes = emit_wasm(&ir);
+  wasmparser::Validator::new()
+    .validate_all(&wasm_bytes)
+    .expect("emitted .wasm must pass wasmparser validation");
 
-    let engine = Engine::default();
-    let module = Module::new(&engine, &wasm_bytes).expect("wasmtime load");
-    let mut linker = Linker::new(&engine);
-    linker
-        .func_wrap(
-            "wasi_snapshot_preview1",
-            "proc_exit",
-            |_caller: Caller<'_, Vec<u8>>, code: i32| -> Result<(), wasmtime::Error> {
-                Err(wasmtime::Error::new(ProcExit(code)))
-            },
-        )
-        .expect("proc_exit");
-    linker
-        .func_wrap(
-            "wasi_snapshot_preview1",
-            "fd_write",
-            |mut caller: Caller<'_, Vec<u8>>,
-             _fd: i32,
-             iovs: i32,
-             iovs_len: i32,
-             nwritten: i32|
-             -> i32 {
-                let mem = caller
-                    .get_export("memory")
-                    .and_then(|e| e.into_memory())
-                    .unwrap();
-                let mut total = 0u32;
-                for i in 0..iovs_len {
-                    let base = (iovs + i * 8) as usize;
-                    let mut buf = [0u8; 8];
-                    mem.read(&caller, base, &mut buf).unwrap();
-                    let ptr = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
-                    let len = u32::from_le_bytes(buf[4..8].try_into().unwrap()) as usize;
-                    let mut data = vec![0u8; len];
-                    mem.read(&caller, ptr, &mut data).unwrap();
-                    caller.data_mut().extend_from_slice(&data);
-                    total += len as u32;
-                }
-                mem.write(&mut caller, nwritten as usize, &total.to_le_bytes())
-                    .unwrap();
-                0
-            },
-        )
-        .expect("fd_write");
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("wasmtime load");
+  let mut linker = Linker::new(&engine);
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "proc_exit",
+      |_caller: Caller<'_, Vec<u8>>, code: i32| -> Result<(), wasmtime::Error> { Err(wasmtime::Error::new(ProcExit(code))) },
+    )
+    .expect("proc_exit");
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "fd_write",
+      |mut caller: Caller<'_, Vec<u8>>, _fd: i32, iovs: i32, iovs_len: i32, nwritten: i32| -> i32 {
+        let mem = caller.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        let mut total = 0u32;
+        for i in 0..iovs_len {
+          let base = (iovs + i * 8) as usize;
+          let mut buf = [0u8; 8];
+          mem.read(&caller, base, &mut buf).unwrap();
+          let ptr = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
+          let len = u32::from_le_bytes(buf[4..8].try_into().unwrap()) as usize;
+          let mut data = vec![0u8; len];
+          mem.read(&caller, ptr, &mut data).unwrap();
+          caller.data_mut().extend_from_slice(&data);
+          total += len as u32;
+        }
+        mem.write(&mut caller, nwritten as usize, &total.to_le_bytes()).unwrap();
+        0
+      },
+    )
+    .expect("fd_write");
 
-    let mut store = Store::new(&engine, Vec::new());
-    let instance = linker
-        .instantiate(&mut store, &module)
-        .expect("instantiate");
-    let start = instance
-        .get_typed_func::<(), ()>(&mut store, "_start")
-        .expect("_start");
-    let live_fn = instance
-        .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
-        .expect("__gob_live_allocs");
-    let code = match start.call(&mut store, ()) {
-        Ok(()) => 0,
-        Err(err) => match err.downcast_ref::<ProcExit>() {
-            Some(ProcExit(c)) => *c,
-            None => panic!("wasmtime trapped unexpectedly: {err:?}"),
-        },
-    };
-    let live = live_fn.call(&mut store, ()).expect("live_allocs");
-    let stdout = String::from_utf8(store.into_data()).expect("utf8 stdout");
-    (code, stdout, live)
+  let mut store = Store::new(&engine, Vec::new());
+  let instance = linker.instantiate(&mut store, &module).expect("instantiate");
+  let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start");
+  let live_fn = instance.get_typed_func::<(), i32>(&mut store, "__gob_live_allocs").expect("__gob_live_allocs");
+  let code = match start.call(&mut store, ()) {
+    Ok(()) => 0,
+    Err(err) => match err.downcast_ref::<ProcExit>() {
+      Some(ProcExit(c)) => *c,
+      None => panic!("wasmtime trapped unexpectedly: {err:?}"),
+    },
+  };
+  let live = live_fn.call(&mut store, ()).expect("live_allocs");
+  let stdout = String::from_utf8(store.into_data()).expect("utf8 stdout");
+  (code, stdout, live)
 }
 
 fn verify_dual_backend(tag: &str, uses: &str, body_and_helpers: &str, expected_stdout: &str) {
-    let wasm_src =
-        format!("{uses}\n{body_and_helpers}\nfn main() with(Console) {{ run_all(); }}\n");
-    let (code, wasm_out, live) = run_wasm_checked(&wasm_src);
-    assert_eq!(
-        code, 0,
-        "`{tag}` wasm exited with {code}, stdout:\n{wasm_out}"
-    );
-    assert_eq!(wasm_out, expected_stdout, "`{tag}` wasm stdout mismatch");
-    assert_eq!(live, 0, "`{tag}` wasm leaked {live} allocations");
+  let wasm_src = format!("{uses}\n{body_and_helpers}\nfn main() with(Console) {{ run_all(); }}\n");
+  let (code, wasm_out, live) = run_wasm_checked(&wasm_src);
+  assert_eq!(code, 0, "`{tag}` wasm exited with {code}, stdout:\n{wasm_out}");
+  assert_eq!(wasm_out, expected_stdout, "`{tag}` wasm stdout mismatch");
+  assert_eq!(live, 0, "`{tag}` wasm leaked {live} allocations");
 
-    let ir = compile_ir(&wasm_src);
-    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
-    let _ = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("LLVM opt -O2 verifier must pass");
+  let ir = compile_ir(&wasm_src);
+  let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  let _ = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("LLVM opt -O2 verifier must pass");
 
-    let native_src = format!(
-        r#"{uses}
+  let native_src = format!(
+    r#"{uses}
 extern "C" {{
   fn gob_alloc_telemetry_enabled() -> i32;
   fn gob_get_live_allocs() -> i64;
@@ -173,34 +151,31 @@ fn main() with(Console, Ffi) {{
   }}
 }}
 "#
-    );
-    let bin = gob_binary();
-    let dir = fresh_temp_dir(tag);
-    let file = dir.join(format!("{tag}.gob"));
-    fs::write(&file, &native_src).expect("write source");
-    let out = Command::new(bin)
-        .args(["exec", "--no-cache", "--target", "native"])
-        .arg(&file)
-        .output()
-        .expect("run gob native");
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(
-        out.status.success(),
-        "native `{tag}` failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    let expected_native = format!("{expected_stdout}NATIVE_ZERO_LEAK\n");
-    assert_eq!(
-        stdout, expected_native,
-        "`{tag}` native stdout/leak mismatch"
-    );
-    let _ = fs::remove_dir_all(&dir);
+  );
+  let bin = gob_binary();
+  let dir = fresh_temp_dir(tag);
+  let file = dir.join(format!("{tag}.gob"));
+  fs::write(&file, &native_src).expect("write source");
+  let out = Command::new(bin)
+    .args(["exec", "--no-cache", "--target", "native"])
+    .arg(&file)
+    .output()
+    .expect("run gob native");
+  let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+  let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+  assert!(
+    out.status.success(),
+    "native `{tag}` failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+  );
+  let expected_native = format!("{expected_stdout}NATIVE_ZERO_LEAK\n");
+  assert_eq!(stdout, expected_native, "`{tag}` native stdout/leak mismatch");
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn inline_array_structs_containers_and_nested_zero_leak() {
-    let uses = "use std::testing::assert;\nuse std::collections::deque::{self, Deque};";
-    let src = r#"
+  let uses = "use std::testing::assert;\nuse std::collections::deque::{self, Deque};";
+  let src = r#"
 type Named = (label: String, nums: Vec[i64]);
 type Holder = (inner: Named, tag: String);
 type Body = (x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, mass: f64);
@@ -260,13 +235,13 @@ fn run_all() with(Console) {
   Console::println("ok_arr_containers");
 }
 "#;
-    verify_dual_backend("arr_containers", uses, src, "ok_arr_containers\n");
+  verify_dual_backend("arr_containers", uses, src, "ok_arr_containers\n");
 }
 
 #[test]
 fn inline_array_escape_read_set_borrow_control_flow_and_large_n() {
-    let uses = "use std::testing::assert;\nuse std::collections::array;";
-    let src = r#"
+  let uses = "use std::testing::assert;\nuse std::collections::array;";
+  let src = r#"
 type Named = (label: String, score: i64);
 
 fn sum_scores(a: Array[Named, 2]) -> i64 {
@@ -338,13 +313,13 @@ fn run_all() with(Console) {
   Console::println("ok_arr_ctrl");
 }
 "#;
-    verify_dual_backend("arr_ctrl_large", uses, src, "ok_arr_ctrl\n");
+  verify_dual_backend("arr_ctrl_large", uses, src, "ok_arr_ctrl\n");
 }
 
 #[test]
 fn option_b1_escaping_returns_structs_enums_containers_and_closures() {
-    let uses = "use std::testing::assert;\nuse std::collections::array;\nuse std::collections::deque::{self, Deque};";
-    let src = r#"
+  let uses = "use std::testing::assert;\nuse std::collections::array;\nuse std::collections::deque::{self, Deque};";
+  let src = r#"
 type Point = (x: f64, y: f64, z: f64) derive(Eq);
 type Named = (label: String, nums: Vec[i64]);
 
@@ -531,15 +506,15 @@ fn run_all() with(Console) {
   Console::println("ok_b1_all");
 }
 "#;
-    verify_dual_backend("arr_b1_all", uses, src, "ok_b1_all\n");
+  verify_dual_backend("arr_b1_all", uses, src, "ok_b1_all\n");
 }
 
 #[test]
 fn option_b1_loop_stress_no_leak_and_no_shadow_stack_trap() {
-    // 5000 iterations of `array.from_vec[4]` (> 160 KB if leaked to 64 KB Wasm shadow stack)
-    // plus 5000 iterations of non-inlined `make_big_i64` must stay strictly leak-free and trap-free.
-    let uses = "use std::testing::assert;\nuse std::collections::array;";
-    let src = r#"
+  // 5000 iterations of `array.from_vec[4]` (> 160 KB if leaked to 64 KB Wasm shadow stack)
+  // plus 5000 iterations of non-inlined `make_big_i64` must stay strictly leak-free and trap-free.
+  let uses = "use std::testing::assert;\nuse std::collections::array;";
+  let src = r#"
 fn make_big_i64(k: i64) -> Array[i64, 4] {
   [k, k + 1, k + 2, k + 3]
 }
@@ -567,5 +542,5 @@ fn run_all() with(Console) {
   Console::println("ok_b1_loop");
 }
 "#;
-    verify_dual_backend("arr_b1_loop", uses, src, "ok_b1_loop\n");
+  verify_dual_backend("arr_b1_loop", uses, src, "ok_b1_loop\n");
 }

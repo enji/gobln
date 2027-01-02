@@ -10,9 +10,7 @@ use gobln::{check_program, parse_source};
 use gobln_doc::{extract_stdlib, render_ai_markdown};
 use gobln_ir::lower_program;
 use gobln_llvm::{EmitMode, OptLevel, emit_llvm_ir, optimize_llvm_ir};
-use gobln_syntax::diagnostic::{
-    E0202_TYPE_MISMATCH, E0203_UNDEFINED_SYMBOL, E0208_INVALID_OPERATION,
-};
+use gobln_syntax::diagnostic::{E0202_TYPE_MISMATCH, E0203_UNDEFINED_SYMBOL, E0208_INVALID_OPERATION};
 use gobln_syntax::stdlib::load_all_stdlib_sources;
 use gobln_wasm::emit_wasm;
 use wasmtime::{Caller, Engine, Linker, Module, Store};
@@ -21,37 +19,37 @@ static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
-    let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("gobln_grid_{tag}_{}_{id}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+  let dir = std::env::temp_dir().join(format!("gobln_grid_{tag}_{}_{id}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).expect("create temp dir");
+  dir
 }
 
 fn gob_binary() -> &'static PathBuf {
-    GOB_BIN.get_or_init(|| {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let rt_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-runtime"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("failed to build gobln-runtime");
-        assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
-        let cli_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("failed to build gob binary");
-        assert!(cli_status.success(), "cargo build --bin gob failed");
-        manifest_dir.join("target/debug/gob")
-    })
+  GOB_BIN.get_or_init(|| {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let rt_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-runtime"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("failed to build gobln-runtime");
+    assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
+    let cli_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("failed to build gob binary");
+    assert!(cli_status.success(), "cargo build --bin gob failed");
+    manifest_dir.join("target/debug/gob")
+  })
 }
 
 #[test]
 fn e2e_grid_width_height_xy_nonsquare_helpers_and_string_elems() {
-    let dir = fresh_temp_dir("main");
-    let file = dir.join("grid_test.gob");
-    let src = r#"
+  let dir = fresh_temp_dir("main");
+  let file = dir.join("grid_test.gob");
+  let src = r#"
 use std::collections::grid::{self, Grid};
 use std::testing::{assert, assert_eq};
 
@@ -182,31 +180,31 @@ test "grid helpers with String elements" {
   assert_eq(f.get(2, 1), Some("z"));
 }
 "#;
-    fs::write(&file, src).expect("write grid_test.gob");
+  fs::write(&file, src).expect("write grid_test.gob");
 
-    for target in ["wasi", "native"] {
-        let out = Command::new(gob_binary())
-            .args(["test", file.to_str().unwrap(), "--target", target])
-            .output()
-            .expect("run gob test");
-        assert!(
-            out.status.success(),
-            "gob test --target {target} failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    let _ = fs::remove_dir_all(&dir);
+  for target in ["wasi", "native"] {
+    let out = Command::new(gob_binary())
+      .args(["test", file.to_str().unwrap(), "--target", target])
+      .output()
+      .expect("run gob test");
+    assert!(
+      out.status.success(),
+      "gob test --target {target} failed:\nstdout: {}\nstderr: {}",
+      String::from_utf8_lossy(&out.stdout),
+      String::from_utf8_lossy(&out.stderr)
+    );
+  }
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn e2e_grid_set_oob_traps_on_wasi_and_native() {
-    let dir = fresh_temp_dir("oob");
-    let file_x = dir.join("oob_x.gob");
-    let file_y = dir.join("oob_y.gob");
-    fs::write(
-        &file_x,
-        r#"
+  let dir = fresh_temp_dir("oob");
+  let file_x = dir.join("oob_x.gob");
+  let file_y = dir.join("oob_y.gob");
+  fs::write(
+    &file_x,
+    r#"
 use std::collections::grid::{self, Grid};
 
 fn main() {
@@ -214,11 +212,11 @@ fn main() {
   let _ = g.set(3, 0, 1);
 }
 "#,
-    )
-    .expect("write oob_x.gob");
-    fs::write(
-        &file_y,
-        r#"
+  )
+  .expect("write oob_x.gob");
+  fs::write(
+    &file_y,
+    r#"
 use std::collections::grid::{self, Grid};
 
 fn main() {
@@ -226,63 +224,58 @@ fn main() {
   let _ = g.set(0, 2, 1);
 }
 "#,
-    )
-    .expect("write oob_y.gob");
+  )
+  .expect("write oob_y.gob");
 
-    for file in [&file_x, &file_y] {
-        for target in ["wasi", "native"] {
-            let out = Command::new(gob_binary())
-                .args(["exec", file.to_str().unwrap(), "--target", target])
-                .output()
-                .expect("run gob run");
-            assert!(
-                !out.status.success(),
-                "expected OOB grid::set ({}) to trap on --target {target}, but exited 0",
-                file.display()
-            );
-        }
+  for file in [&file_x, &file_y] {
+    for target in ["wasi", "native"] {
+      let out = Command::new(gob_binary())
+        .args(["exec", file.to_str().unwrap(), "--target", target])
+        .output()
+        .expect("run gob run");
+      assert!(
+        !out.status.success(),
+        "expected OOB grid::set ({}) to trap on --target {target}, but exited 0",
+        file.display()
+      );
     }
-    let _ = fs::remove_dir_all(&dir);
+  }
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn grid_rejects_removed_rows_cols_i64_indices_and_legacy_pascal_module_calls() {
-    // 1. Legacy `Grid.new` fails with E0203 and lowercase migration hint.
-    let leg = r#"
+  // 1. Legacy `Grid.new` fails with E0203 and lowercase migration hint.
+  let leg = r#"
 use std::collections::grid::Grid;
 fn bad() -> Grid[i64] {
   Grid::new(2, 2, 0)
 }
 "#;
-    let ast = parse_source("legacy_grid.gob", leg).expect("parse ok");
-    let errs = check_program("legacy_grid.gob", leg, &ast).expect_err("Grid.new must be rejected");
-    assert!(
-        errs.iter()
-            .any(|e| e.error_code == E0203_UNDEFINED_SYMBOL && e.message.contains("grid::new")),
-        "expected E0203 mentioning grid::new, got {errs:?}"
-    );
+  let ast = parse_source("legacy_grid.gob", leg).expect("parse ok");
+  let errs = check_program("legacy_grid.gob", leg, &ast).expect_err("Grid.new must be rejected");
+  assert!(
+    errs.iter().any(|e| e.error_code == E0203_UNDEFINED_SYMBOL && e.message.contains("grid::new")),
+    "expected E0203 mentioning grid::new, got {errs:?}"
+  );
 
-    // 2. Removed `rows` / `cols` aliases fail with E0203 (no stale wrapper aliases).
-    let old_methods = r#"
+  // 2. Removed `rows` / `cols` aliases fail with E0203 (no stale wrapper aliases).
+  let old_methods = r#"
 use std::collections::grid::{self, Grid};
 fn bad_dims(g: Grid[i64]) -> usize {
   g.rows() + g.cols() + grid::rows(g) + grid::cols(g)
 }
 "#;
-    let ast_old = parse_source("old_grid_methods.gob", old_methods).expect("parse ok");
-    let errs_old = check_program("old_grid_methods.gob", old_methods, &ast_old)
-        .expect_err("rows/cols must be rejected");
-    let undefs = errs_old
-        .iter()
-        .filter(|e| e.error_code == E0203_UNDEFINED_SYMBOL)
-        .count();
-    assert!(
-        undefs >= 4,
-        "expected >= 4 E0203_UNDEFINED_SYMBOL diagnostics for removed rows/cols, got {errs_old:?}"
-    );
+  let ast_old = parse_source("old_grid_methods.gob", old_methods).expect("parse ok");
+  let errs_old = check_program("old_grid_methods.gob", old_methods, &ast_old).expect_err("rows/cols must be rejected");
+  let undefs = errs_old.iter().filter(|e| e.error_code == E0203_UNDEFINED_SYMBOL).count();
+  assert!(
+    undefs >= 4,
+    "expected >= 4 E0203_UNDEFINED_SYMBOL diagnostics for removed rows/cols, got {errs_old:?}"
+  );
 
-    // 3. Explicit `i64` variables rejected for `width`, `height`, `x`, `y` (expect `usize`).
-    let bad_ty = r#"
+  // 3. Explicit `i64` variables rejected for `width`, `height`, `x`, `y` (expect `usize`).
+  let bad_ty = r#"
 use std::collections::grid::{self, Grid};
 fn bad(n: i64) -> Option[i64] {
   let g = grid::new[i64](n, n, 0);
@@ -290,177 +283,141 @@ fn bad(n: i64) -> Option[i64] {
   g2.get(0, n)
 }
 "#;
-    let ast2 = parse_source("bad_grid_ty.gob", bad_ty).expect("parse ok");
-    let errs2 =
-        check_program("bad_grid_ty.gob", bad_ty, &ast2).expect_err("i64 grid indices must fail");
-    let mismatches = errs2
-        .iter()
-        .filter(|e| e.error_code == E0202_TYPE_MISMATCH)
-        .count();
-    assert!(
-        mismatches >= 4,
-        "expected >= 4 E0202_TYPE_MISMATCH diagnostics for i64 width/height/x/y, got {errs2:?}"
-    );
+  let ast2 = parse_source("bad_grid_ty.gob", bad_ty).expect("parse ok");
+  let errs2 = check_program("bad_grid_ty.gob", bad_ty, &ast2).expect_err("i64 grid indices must fail");
+  let mismatches = errs2.iter().filter(|e| e.error_code == E0202_TYPE_MISMATCH).count();
+  assert!(
+    mismatches >= 4,
+    "expected >= 4 E0202_TYPE_MISMATCH diagnostics for i64 width/height/x/y, got {errs2:?}"
+  );
 }
 
 #[test]
 fn gob_doc_for_grid_uses_width_height_xy_and_row_major() {
-    let (root, sources) = load_all_stdlib_sources(None).expect("load stdlib");
-    let files: Vec<gobln_doc::SourceFile> = sources
-        .into_iter()
-        .map(|s| gobln_doc::SourceFile {
-            path: s.display_path,
-            rel: s.rel_path,
-            source: s.source,
-        })
-        .collect();
-    let stdlib = extract_stdlib(&root, &files).expect("extract_stdlib ok");
-    let grid_mod = stdlib
-        .module("std::collections::grid")
-        .expect("std::collections::grid exists");
-    let names: Vec<&str> = grid_mod.items.iter().map(|i| i.name.as_str()).collect();
-    for expected in [
-        "len",
-        "is_empty",
-        "in_bounds",
-        "get_or",
-        "row",
-        "col",
-        "swap",
-        "fill",
-    ] {
-        assert!(
-            names.contains(&expected),
-            "missing `{expected}` in std::collections::grid docs: {names:?}"
-        );
-    }
-    assert!(!names.contains(&"grid_area"), "grid_area must be removed");
+  let (root, sources) = load_all_stdlib_sources(None).expect("load stdlib");
+  let files: Vec<gobln_doc::SourceFile> = sources
+    .into_iter()
+    .map(|s| gobln_doc::SourceFile {
+      path: s.display_path,
+      rel: s.rel_path,
+      source: s.source,
+    })
+    .collect();
+  let stdlib = extract_stdlib(&root, &files).expect("extract_stdlib ok");
+  let grid_mod = stdlib.module("std::collections::grid").expect("std::collections::grid exists");
+  let names: Vec<&str> = grid_mod.items.iter().map(|i| i.name.as_str()).collect();
+  for expected in ["len", "is_empty", "in_bounds", "get_or", "row", "col", "swap", "fill"] {
     assert!(
-        !names.contains(&"unused_collections_helper"),
-        "unused_collections_helper must be removed"
+      names.contains(&expected),
+      "missing `{expected}` in std::collections::grid docs: {names:?}"
     );
+  }
+  assert!(!names.contains(&"grid_area"), "grid_area must be removed");
+  assert!(
+    !names.contains(&"unused_collections_helper"),
+    "unused_collections_helper must be removed"
+  );
 
-    let md = render_ai_markdown(&stdlib);
-    assert!(md.contains("builtin fn new[T](width: usize, height: usize, fill: T) -> Grid[T]"));
-    assert!(md.contains("builtin fn width[T](g: Grid[T]) -> usize"));
-    assert!(md.contains("builtin fn height[T](g: Grid[T]) -> usize"));
-    assert!(md.contains("y * width + x"));
-    assert!(!md.contains("grid::rows"));
-    assert!(!md.contains("grid::cols"));
-    assert!(!md.contains("Grid.new"));
+  let md = render_ai_markdown(&stdlib);
+  assert!(md.contains("builtin fn new[T](width: usize, height: usize, fill: T) -> Grid[T]"));
+  assert!(md.contains("builtin fn width[T](g: Grid[T]) -> usize"));
+  assert!(md.contains("builtin fn height[T](g: Grid[T]) -> usize"));
+  assert!(md.contains("y * width + x"));
+  assert!(!md.contains("grid::rows"));
+  assert!(!md.contains("grid::cols"));
+  assert!(!md.contains("Grid.new"));
 }
 
 #[derive(Debug)]
 struct ProcExit(i32);
 impl std::fmt::Display for ProcExit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "proc_exit({})", self.0)
-    }
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "proc_exit({})", self.0)
+  }
 }
 impl std::error::Error for ProcExit {}
 
 fn run_wasm_checked(src: &str) -> (i32, String, i32) {
-    let owned = src.to_string();
-    std::thread::Builder::new()
-        .stack_size(8 * 1024 * 1024)
-        .spawn(move || {
-            let ast = parse_source("grid_rc.gob", &owned).expect("parse ok");
-            let typed = check_program("grid_rc.gob", &owned, &ast).expect("typeck ok");
-            let ir = lower_program(&typed);
-            let wasm = emit_wasm(&ir);
-            wasmparser::Validator::new()
-                .validate_all(&wasm)
-                .expect("valid wasm");
+  let owned = src.to_string();
+  std::thread::Builder::new()
+    .stack_size(8 * 1024 * 1024)
+    .spawn(move || {
+      let ast = parse_source("grid_rc.gob", &owned).expect("parse ok");
+      let typed = check_program("grid_rc.gob", &owned, &ast).expect("typeck ok");
+      let ir = lower_program(&typed);
+      let wasm = emit_wasm(&ir);
+      wasmparser::Validator::new().validate_all(&wasm).expect("valid wasm");
 
-            let engine = Engine::default();
-            let module = Module::new(&engine, &wasm).expect("load wasm");
-            let mut linker = Linker::new(&engine);
-            linker
-                .func_wrap(
-                    "wasi_snapshot_preview1",
-                    "fd_write",
-                    |mut caller: Caller<'_, Vec<u8>>,
-                     fd: i32,
-                     iovs: i32,
-                     iovs_len: i32,
-                     nwritten: i32|
-                     -> i32 {
-                        if fd != 1 && fd != 2 {
-                            return 8;
-                        }
-                        let mem = caller.get_export("memory").unwrap().into_memory().unwrap();
-                        let mut total = 0u32;
-                        for i in 0..iovs_len {
-                            let base = (iovs + i * 8) as usize;
-                            let ptr = u32::from_le_bytes(
-                                mem.data(&caller)[base..base + 4].try_into().unwrap(),
-                            ) as usize;
-                            let len = u32::from_le_bytes(
-                                mem.data(&caller)[base + 4..base + 8].try_into().unwrap(),
-                            ) as usize;
-                            if fd == 1 {
-                                let bytes = mem.data(&caller)[ptr..ptr + len].to_vec();
-                                caller.data_mut().extend_from_slice(&bytes);
-                            }
-                            total += len as u32;
-                        }
-                        mem.data_mut(&mut caller)[nwritten as usize..nwritten as usize + 4]
-                            .copy_from_slice(&total.to_le_bytes());
-                        0
-                    },
-                )
-                .unwrap();
-            linker
-                .func_wrap(
-                    "wasi_snapshot_preview1",
-                    "proc_exit",
-                    |_caller: Caller<'_, Vec<u8>>, code: i32| -> Result<(), wasmtime::Error> {
-                        Err(wasmtime::Error::new(ProcExit(code)))
-                    },
-                )
-                .unwrap();
+      let engine = Engine::default();
+      let module = Module::new(&engine, &wasm).expect("load wasm");
+      let mut linker = Linker::new(&engine);
+      linker
+        .func_wrap(
+          "wasi_snapshot_preview1",
+          "fd_write",
+          |mut caller: Caller<'_, Vec<u8>>, fd: i32, iovs: i32, iovs_len: i32, nwritten: i32| -> i32 {
+            if fd != 1 && fd != 2 {
+              return 8;
+            }
+            let mem = caller.get_export("memory").unwrap().into_memory().unwrap();
+            let mut total = 0u32;
+            for i in 0..iovs_len {
+              let base = (iovs + i * 8) as usize;
+              let ptr = u32::from_le_bytes(mem.data(&caller)[base..base + 4].try_into().unwrap()) as usize;
+              let len = u32::from_le_bytes(mem.data(&caller)[base + 4..base + 8].try_into().unwrap()) as usize;
+              if fd == 1 {
+                let bytes = mem.data(&caller)[ptr..ptr + len].to_vec();
+                caller.data_mut().extend_from_slice(&bytes);
+              }
+              total += len as u32;
+            }
+            mem.data_mut(&mut caller)[nwritten as usize..nwritten as usize + 4].copy_from_slice(&total.to_le_bytes());
+            0
+          },
+        )
+        .unwrap();
+      linker
+        .func_wrap(
+          "wasi_snapshot_preview1",
+          "proc_exit",
+          |_caller: Caller<'_, Vec<u8>>, code: i32| -> Result<(), wasmtime::Error> {
+            Err(wasmtime::Error::new(ProcExit(code)))
+          },
+        )
+        .unwrap();
 
-            let mut store = Store::new(&engine, Vec::new());
-            let instance = linker
-                .instantiate(&mut store, &module)
-                .expect("instantiate");
-            let start = instance
-                .get_typed_func::<(), ()>(&mut store, "_start")
-                .unwrap();
-            let live_fn = instance
-                .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
-                .unwrap();
-            let code = match start.call(&mut store, ()) {
-                Ok(()) => 0,
-                Err(err) => err
-                    .downcast_ref::<ProcExit>()
-                    .map(|p| p.0)
-                    .unwrap_or_else(|| panic!("trap: {err}")),
-            };
-            let live = live_fn.call(&mut store, ()).unwrap();
-            let out = String::from_utf8(store.into_data()).unwrap();
-            (code, out, live)
-        })
-        .unwrap()
-        .join()
-        .unwrap()
+      let mut store = Store::new(&engine, Vec::new());
+      let instance = linker.instantiate(&mut store, &module).expect("instantiate");
+      let start = instance.get_typed_func::<(), ()>(&mut store, "_start").unwrap();
+      let live_fn = instance.get_typed_func::<(), i32>(&mut store, "__gob_live_allocs").unwrap();
+      let code = match start.call(&mut store, ()) {
+        Ok(()) => 0,
+        Err(err) => err.downcast_ref::<ProcExit>().map(|p| p.0).unwrap_or_else(|| panic!("trap: {err}")),
+      };
+      let live = live_fn.call(&mut store, ()).unwrap();
+      let out = String::from_utf8(store.into_data()).unwrap();
+      (code, out, live)
+    })
+    .unwrap()
+    .join()
+    .unwrap()
 }
 
 fn verify_grid_dual_backend(tag: &str, uses: &str, body: &str, expected_stdout: &str) {
-    let wasm_src = format!("{uses}\n{body}\nfn main() with(Console) {{ run_all(); }}\n");
-    let (wcode, wout, wlive) = run_wasm_checked(&wasm_src);
-    assert_eq!(wcode, 0, "`{tag}` wasm exited {wcode}, out={wout}");
-    assert_eq!(wout, expected_stdout, "`{tag}` wasm stdout mismatch");
-    assert_eq!(wlive, 0, "`{tag}` wasm leaked {wlive} allocations");
+  let wasm_src = format!("{uses}\n{body}\nfn main() with(Console) {{ run_all(); }}\n");
+  let (wcode, wout, wlive) = run_wasm_checked(&wasm_src);
+  assert_eq!(wcode, 0, "`{tag}` wasm exited {wcode}, out={wout}");
+  assert_eq!(wout, expected_stdout, "`{tag}` wasm stdout mismatch");
+  assert_eq!(wlive, 0, "`{tag}` wasm leaked {wlive} allocations");
 
-    let ast = parse_source("grid_rc.gob", &wasm_src).expect("parse ok");
-    let typed = check_program("grid_rc.gob", &wasm_src, &ast).expect("typeck ok");
-    let ir = lower_program(&typed);
-    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
-    let _ = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("LLVM opt -O2 must pass");
+  let ast = parse_source("grid_rc.gob", &wasm_src).expect("parse ok");
+  let typed = check_program("grid_rc.gob", &wasm_src, &ast).expect("typeck ok");
+  let ir = lower_program(&typed);
+  let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  let _ = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("LLVM opt -O2 must pass");
 
-    let native_src = format!(
-        r#"{uses}
+  let native_src = format!(
+    r#"{uses}
 extern "C" {{
   fn gob_alloc_telemetry_enabled() -> i32;
   fn gob_get_live_allocs() -> i64;
@@ -478,34 +435,30 @@ fn main() with(Console, Ffi) {{
   }}
 }}
 "#
-    );
-    let bin = gob_binary();
-    let dir = fresh_temp_dir(tag);
-    let file = dir.join(format!("{tag}.gob"));
-    fs::write(&file, native_src).unwrap();
-    let out = Command::new(bin)
-        .args(["exec", "--no-cache", "--target", "native"])
-        .arg(&file)
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.success(),
-        "`{tag}` native failed:\nstdout={stdout}\nstderr={stderr}"
-    );
-    assert_eq!(
-        stdout,
-        format!("{expected_stdout}NATIVE_ZERO_LEAK\n"),
-        "`{tag}` native stdout/leak mismatch"
-    );
-    let _ = fs::remove_dir_all(&dir);
+  );
+  let bin = gob_binary();
+  let dir = fresh_temp_dir(tag);
+  let file = dir.join(format!("{tag}.gob"));
+  fs::write(&file, native_src).unwrap();
+  let out = Command::new(bin).args(["exec", "--no-cache", "--target", "native"]).arg(&file).output().unwrap();
+  let stdout = String::from_utf8_lossy(&out.stdout);
+  let stderr = String::from_utf8_lossy(&out.stderr);
+  assert!(
+    out.status.success(),
+    "`{tag}` native failed:\nstdout={stdout}\nstderr={stderr}"
+  );
+  assert_eq!(
+    stdout,
+    format!("{expected_stdout}NATIVE_ZERO_LEAK\n"),
+    "`{tag}` native stdout/leak mismatch"
+  );
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn grid_rc_lifecycle_cow_zero_dims_escaping_get_and_entries_dual_backend() {
-    let uses = "use std::collections::grid::{self, Grid};";
-    let body = r#"
+  let uses = "use std::collections::grid::{self, Grid};";
+  let body = r#"
 type Named = (label: String, xs: Vec[i64]);
 type Body = (x: f64, y: f64, z: f64);
 type FnWrap = (f: fn(i64) -> i64);
@@ -588,33 +541,32 @@ fn run_all() with(Console) {
   Console::println("{str_check}|{z_sum}|{esc}|{named_ok}|{go_s}|{gv_l}|{ga_l}|{gb_x}|{vg_s}|{ent_len}|{fw_v}");
 }
 "#;
-    verify_grid_dual_backend(
-        "grid_rc_lifecycle",
-        uses,
-        body,
-        "fill-1|new-2|cow-3|static-new|0|hit-42|n0-1|n2-3|opt-1|1|2|4.0|vg2-3|20|17\n",
-    );
+  verify_grid_dual_backend(
+    "grid_rc_lifecycle",
+    uses,
+    body,
+    "fill-1|new-2|cow-3|static-new|0|hit-42|n0-1|n2-3|opt-1|1|2|4.0|vg2-3|20|17\n",
+  );
 }
 
 #[test]
 fn grid_rejects_direct_fn_elements_with_e0208() {
-    let cases = [
-        (
-            "grid_new_explicit_fn",
-            "use std::collections::grid;\nfn f(x: i64) -> i64 { x }\nfn main() { let _g = grid::new[fn(i64) -> i64](2, 2, f); }",
-        ),
-        (
-            "grid_new_inferred_fn",
-            "use std::collections::grid;\nfn f(x: i64) -> i64 { x }\nfn main() { let _g = grid::new(2, 2, f); }",
-        ),
-    ];
-    for (name, src) in cases {
-        let ast = parse_source("neg_grid_fn.gob", src).expect("parse ok");
-        let errs = check_program("neg_grid_fn.gob", src, &ast)
-            .expect_err(&format!("case `{name}` must fail"));
-        assert!(
-            errs.iter().any(|d| d.error_code == E0208_INVALID_OPERATION),
-            "case `{name}` expected {E0208_INVALID_OPERATION}, got {errs:?}"
-        );
-    }
+  let cases = [
+    (
+      "grid_new_explicit_fn",
+      "use std::collections::grid;\nfn f(x: i64) -> i64 { x }\nfn main() { let _g = grid::new[fn(i64) -> i64](2, 2, f); }",
+    ),
+    (
+      "grid_new_inferred_fn",
+      "use std::collections::grid;\nfn f(x: i64) -> i64 { x }\nfn main() { let _g = grid::new(2, 2, f); }",
+    ),
+  ];
+  for (name, src) in cases {
+    let ast = parse_source("neg_grid_fn.gob", src).expect("parse ok");
+    let errs = check_program("neg_grid_fn.gob", src, &ast).expect_err(&format!("case `{name}` must fail"));
+    assert!(
+      errs.iter().any(|d| d.error_code == E0208_INVALID_OPERATION),
+      "case `{name}` expected {E0208_INVALID_OPERATION}, got {errs:?}"
+    );
+  }
 }

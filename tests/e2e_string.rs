@@ -16,68 +16,62 @@ static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
-    let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("gobln_task12_{tag}_{}_{id}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+  let dir = std::env::temp_dir().join(format!("gobln_task12_{tag}_{}_{id}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).expect("create temp dir");
+  dir
 }
 
 fn gob_binary() -> &'static PathBuf {
-    GOB_BIN.get_or_init(|| {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let rt_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-runtime"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("failed to build gobln-runtime");
-        assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
+  GOB_BIN.get_or_init(|| {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let rt_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-runtime"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("failed to build gobln-runtime");
+    assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
 
-        let cli_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("failed to build gob binary");
-        assert!(cli_status.success(), "cargo build --bin gob failed");
+    let cli_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("failed to build gob binary");
+    assert!(cli_status.success(), "cargo build --bin gob failed");
 
-        manifest_dir.join("target/debug/gob")
-    })
+    manifest_dir.join("target/debug/gob")
+  })
 }
 
 fn run_both_targets(tag: &str, source: &str, expected_stdout: &str) {
-    let gob = gob_binary();
-    let dir = fresh_temp_dir(tag);
-    let path = dir.join(format!("{tag}.gob"));
-    fs::write(&path, source).expect("write source");
-    for target in ["wasi", "native"] {
-        let out = Command::new(gob)
-            .args([
-                "exec",
-                "--no-cache",
-                "--target",
-                target,
-                path.to_str().unwrap(),
-            ])
-            .output()
-            .unwrap_or_else(|e| panic!("gob run --target {target} failed to launch: {e}"));
-        assert!(
-            out.status.success(),
-            "gob run --target {target} failed:\nstdout={}\nstderr={}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout),
-            expected_stdout,
-            "stdout mismatch on target {target}"
-        );
-    }
-    let _ = fs::remove_dir_all(&dir);
+  let gob = gob_binary();
+  let dir = fresh_temp_dir(tag);
+  let path = dir.join(format!("{tag}.gob"));
+  fs::write(&path, source).expect("write source");
+  for target in ["wasi", "native"] {
+    let out = Command::new(gob)
+      .args(["exec", "--no-cache", "--target", target, path.to_str().unwrap()])
+      .output()
+      .unwrap_or_else(|e| panic!("gob run --target {target} failed to launch: {e}"));
+    assert!(
+      out.status.success(),
+      "gob run --target {target} failed:\nstdout={}\nstderr={}",
+      String::from_utf8_lossy(&out.stdout),
+      String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+      String::from_utf8_lossy(&out.stdout),
+      expected_stdout,
+      "stdout mismatch on target {target}"
+    );
+  }
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn e2e_parse_and_parse_radix_all_types_wasi_and_native() {
-    let src = r#"
+  let src = r#"
 use std::testing::{assert, assert_eq};
 use std::float::Float;
 
@@ -198,12 +192,12 @@ fn main() with(Console) {
   Console::println("parse_ok");
 }
 "#;
-    run_both_targets("parse_all", src, "parse_ok\n");
+  run_both_targets("parse_all", src, "parse_ok\n");
 }
 
 #[test]
 fn e2e_parse_error_to_error_and_or_fail_wasi_and_native() {
-    let src = r#"
+  let src = r#"
 use std::testing::{assert, assert_eq};
 
 fn parse_port(raw: String) -> u16 with(Failed[Error]) {
@@ -241,12 +235,12 @@ fn main() with(Console) {
   Console::println("to_error_ok");
 }
 "#;
-    run_both_targets("parse_to_error", src, "to_error_ok\n");
+  run_both_targets("parse_to_error", src, "to_error_ok\n");
 }
 
 #[test]
 fn e2e_string_ops_fbip_cow_utf8_split_trim_replace_wasi_and_native() {
-    let src = r#"
+  let src = r#"
 use std::testing::{assert, assert_eq};
 
 fn main() with(Console) {
@@ -355,75 +349,64 @@ fn main() with(Console) {
   Console::println("string_ops_ok");
 }
 "#;
-    run_both_targets("string_ops", src, "string_ops_ok\n");
+  run_both_targets("string_ops", src, "string_ops_ok\n");
 }
 
 #[test]
 fn e2e_string_split_empty_sep_traps_wasi_and_native() {
-    let gob = gob_binary();
-    let dir = fresh_temp_dir("split_empty_trap");
-    let path = dir.join("split_trap.gob");
-    fs::write(&path, "fn main() { let _ = \"abc\".split(\"\"); }\n").expect("write source");
-    for target in ["wasi", "native"] {
-        let out = Command::new(gob)
-            .args([
-                "exec",
-                "--no-cache",
-                "--target",
-                target,
-                path.to_str().unwrap(),
-            ])
-            .output()
-            .unwrap_or_else(|e| panic!("gob run --target {target} failed to launch: {e}"));
-        assert!(
-            !out.status.success(),
-            "expected runtime trap on split(\"abc\", \"\") for target {target}"
-        );
-    }
-    let _ = fs::remove_dir_all(&dir);
+  let gob = gob_binary();
+  let dir = fresh_temp_dir("split_empty_trap");
+  let path = dir.join("split_trap.gob");
+  fs::write(&path, "fn main() { let _ = \"abc\".split(\"\"); }\n").expect("write source");
+  for target in ["wasi", "native"] {
+    let out = Command::new(gob)
+      .args(["exec", "--no-cache", "--target", target, path.to_str().unwrap()])
+      .output()
+      .unwrap_or_else(|e| panic!("gob run --target {target} failed to launch: {e}"));
+    assert!(
+      !out.status.success(),
+      "expected runtime trap on split(\"abc\", \"\") for target {target}"
+    );
+  }
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn typeck_enforces_parse_traits_and_no_stdlib_pub_or_dunder() {
-    use gobln_syntax::diagnostic::{E0202_TYPE_MISMATCH, E0303_UNSATISFIED_TRAIT_BOUND};
-    use gobln_syntax::parse_source;
-    use gobln_syntax::stdlib::load_stdlib_module_source;
+  use gobln_syntax::diagnostic::{E0202_TYPE_MISMATCH, E0303_UNSATISFIED_TRAIT_BOUND};
+  use gobln_syntax::parse_source;
+  use gobln_syntax::stdlib::load_stdlib_module_source;
 
-    // 1. library/std/string.gob contains zero `pub` keywords and zero `__` internal helpers.
-    let string_src = load_stdlib_module_source("std::string")
-        .expect("load std::string")
-        .expect("std::string");
+  // 1. library/std/string.gob contains zero `pub` keywords and zero `__` internal helpers.
+  let string_src = load_stdlib_module_source("std::string").expect("load std::string").expect("std::string");
+  assert!(
+    !string_src.lines().any(|l| l.trim_start().starts_with("pub ")),
+    "library/std/string.gob must not contain `pub`"
+  );
+  assert!(
+    !string_src.contains("__"),
+    "library/std/string.gob must not contain `__*` internal symbols"
+  );
+
+  // 2. Reject invalid `Parse` / `ParseRadix` target types and unconstrained inference with E0202.
+  for bad in [
+    "fn main() { let _ = string::parse[Vec[i64]](\"1\"); }",
+    "fn main() { let _ = string::parse(\"1\"); }",
+    "fn main() { let _ = \"1\".parse(); }",
+    "fn main() { let _ = string::parse_radix[f64](\"1.5\", 10u32); }",
+    "fn main() { let _ = string::parse_radix[bool](\"true\", 10u32); }",
+    "fn main() { let _ = \"ff\".parse_radix(16u32); }",
+  ] {
+    let ast = parse_source("bad_parse.gob", bad).expect("parse");
+    let errs = gobln::check_program("bad_parse.gob", bad, &ast).expect_err(&format!("must reject: {bad}"));
     assert!(
-        !string_src
-            .lines()
-            .any(|l| l.trim_start().starts_with("pub ")),
-        "library/std/string.gob must not contain `pub`"
+      errs.iter().any(|d| d.error_code == E0202_TYPE_MISMATCH),
+      "expected E0202_TYPE_MISMATCH for `{bad}`, got {errs:?}"
     );
-    assert!(
-        !string_src.contains("__"),
-        "library/std/string.gob must not contain `__*` internal symbols"
-    );
+  }
 
-    // 2. Reject invalid `Parse` / `ParseRadix` target types and unconstrained inference with E0202.
-    for bad in [
-        "fn main() { let _ = string::parse[Vec[i64]](\"1\"); }",
-        "fn main() { let _ = string::parse(\"1\"); }",
-        "fn main() { let _ = \"1\".parse(); }",
-        "fn main() { let _ = string::parse_radix[f64](\"1.5\", 10u32); }",
-        "fn main() { let _ = string::parse_radix[bool](\"true\", 10u32); }",
-        "fn main() { let _ = \"ff\".parse_radix(16u32); }",
-    ] {
-        let ast = parse_source("bad_parse.gob", bad).expect("parse");
-        let errs = gobln::check_program("bad_parse.gob", bad, &ast)
-            .expect_err(&format!("must reject: {bad}"));
-        assert!(
-            errs.iter().any(|d| d.error_code == E0202_TYPE_MISMATCH),
-            "expected E0202_TYPE_MISMATCH for `{bad}`, got {errs:?}"
-        );
-    }
-
-    // 3. Reject generic `[T: Parse]` call with non-Parse type via E0303_UNSATISFIED_TRAIT_BOUND.
-    let bad_gen = r#"
+  // 3. Reject generic `[T: Parse]` call with non-Parse type via E0303_UNSATISFIED_TRAIT_BOUND.
+  let bad_gen = r#"
 fn parse_or[T: Parse](s: String, def: T) -> T {
   match string::parse[T](s) {
     Ok(v) -> v,
@@ -435,21 +418,19 @@ fn main() {
   let _ = parse_or("1", xs);
 }
 "#;
-    let ast = parse_source("bad_gen_parse.gob", bad_gen).expect("parse");
-    let errs = gobln::check_program("bad_gen_parse.gob", bad_gen, &ast)
-        .expect_err("must reject Vec[i64] for [T: Parse]");
-    assert!(
-        errs.iter()
-            .any(|d| d.error_code == E0303_UNSATISFIED_TRAIT_BOUND),
-        "expected E0303_UNSATISFIED_TRAIT_BOUND, got {errs:?}"
-    );
+  let ast = parse_source("bad_gen_parse.gob", bad_gen).expect("parse");
+  let errs = gobln::check_program("bad_gen_parse.gob", bad_gen, &ast).expect_err("must reject Vec[i64] for [T: Parse]");
+  assert!(
+    errs.iter().any(|d| d.error_code == E0303_UNSATISFIED_TRAIT_BOUND),
+    "expected E0303_UNSATISFIED_TRAIT_BOUND, got {errs:?}"
+  );
 }
 
 #[test]
 fn e2e_native_zero_leak_string_fbip() {
-    let gob = gob_binary();
-    let dir = fresh_temp_dir("native_string_zero_leak");
-    let src = r#"
+  let gob = gob_binary();
+  let dir = fresh_temp_dir("native_string_zero_leak");
+  let src = r#"
 use std::testing::{assert, assert_eq};
 use std::ffi::Ffi;
 
@@ -539,36 +520,30 @@ fn main() with(Ffi) {
   assert_eq(live_after, 0);
 }
 "#;
-    let path = dir.join("leak_str.gob");
-    fs::write(&path, src).expect("write source");
-    let out = Command::new(gob)
-        .args([
-            "exec",
-            "--no-cache",
-            "--target",
-            "native",
-            path.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run native zero-leak test");
-    assert!(
-        out.status.success(),
-        "native zero-leak test failed:\nstdout={}\nstderr={}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let _ = fs::remove_dir_all(&dir);
+  let path = dir.join("leak_str.gob");
+  fs::write(&path, src).expect("write source");
+  let out = Command::new(gob)
+    .args(["exec", "--no-cache", "--target", "native", path.to_str().unwrap()])
+    .output()
+    .expect("run native zero-leak test");
+  assert!(
+    out.status.success(),
+    "native zero-leak test failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn e2e_string_from_bytes_m2_steal_parity_and_zero_leak() {
-    let gob = gob_binary();
-    let dir = fresh_temp_dir("m2_from_bytes");
-    let data_file = dir.join("roundtrip.txt");
-    let data_file_str = data_file.to_str().unwrap().replace('\\', "/");
+  let gob = gob_binary();
+  let dir = fresh_temp_dir("m2_from_bytes");
+  let data_file = dir.join("roundtrip.txt");
+  let data_file_str = data_file.to_str().unwrap().replace('\\', "/");
 
-    let src = format!(
-        r#"use std::collections::vec;
+  let src = format!(
+    r#"use std::collections::vec;
 use std::io::Fs;
 use std::string;
 
@@ -668,39 +643,39 @@ fn main() with(Console, Fs) {{
   check_cases();
 }}
 "#
-    );
-    let path = dir.join("m2_cases.gob");
-    fs::write(&path, &src).expect("write m2_cases.gob");
+  );
+  let path = dir.join("m2_cases.gob");
+  fs::write(&path, &src).expect("write m2_cases.gob");
 
-    // Native run
-    let nat_out = Command::new(&gob)
-        .args(["exec", "--no-cache", "--target", "native", path.to_str().unwrap()])
-        .output()
-        .expect("run native m2_cases");
-    assert!(
-        nat_out.status.success(),
-        "native m2_cases failed:\nstdout={}\nstderr={}",
-        String::from_utf8_lossy(&nat_out.stdout),
-        String::from_utf8_lossy(&nat_out.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&nat_out.stdout), "M2_OK\n");
+  // Native run
+  let nat_out = Command::new(&gob)
+    .args(["exec", "--no-cache", "--target", "native", path.to_str().unwrap()])
+    .output()
+    .expect("run native m2_cases");
+  assert!(
+    nat_out.status.success(),
+    "native m2_cases failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&nat_out.stdout),
+    String::from_utf8_lossy(&nat_out.stderr)
+  );
+  assert_eq!(String::from_utf8_lossy(&nat_out.stdout), "M2_OK\n");
 
-    // WASI run
-    let wasi_out = Command::new(&gob)
-        .args(["exec", "--no-cache", "--target", "wasi", path.to_str().unwrap()])
-        .output()
-        .expect("run wasi m2_cases");
-    assert!(
-        wasi_out.status.success(),
-        "wasi m2_cases failed:\nstdout={}\nstderr={}",
-        String::from_utf8_lossy(&wasi_out.stdout),
-        String::from_utf8_lossy(&wasi_out.stderr)
-    );
-    assert_eq!(wasi_out.stdout, nat_out.stdout);
+  // WASI run
+  let wasi_out = Command::new(&gob)
+    .args(["exec", "--no-cache", "--target", "wasi", path.to_str().unwrap()])
+    .output()
+    .expect("run wasi m2_cases");
+  assert!(
+    wasi_out.status.success(),
+    "wasi m2_cases failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&wasi_out.stdout),
+    String::from_utf8_lossy(&wasi_out.stderr)
+  );
+  assert_eq!(wasi_out.stdout, nat_out.stdout);
 
-    // Core Wasm telemetry check: verify rc == 1 steal allocates ONLY 1 header (no payload alloc!)
-    // and __gob_live_allocs == 0 across empty/cap>0/unique/shared/invalid/stress.
-    let wasm_src = r#"use std::collections::vec;
+  // Core Wasm telemetry check: verify rc == 1 steal allocates ONLY 1 header (no payload alloc!)
+  // and __gob_live_allocs == 0 across empty/cap>0/unique/shared/invalid/stress.
+  let wasm_src = r#"use std::collections::vec;
 use std::string;
 
 fn run_steal_once() -> usize {
@@ -736,101 +711,101 @@ fn main() with(Console) {
   println("{run_steal_once()},{run_shared_once()},{run_empty_cap()},{run_stress()}");
 }
 "#;
-    let wasm_gob = dir.join("m2_wasm_tel.gob");
-    let wasm_out = dir.join("m2_wasm_tel.wasm");
-    fs::write(&wasm_gob, wasm_src).expect("write m2_wasm_tel.gob");
-    let build = Command::new(&gob)
-        .args([
-            "build",
-            "--target",
-            "wasi",
-            "--reactor",
-            "--export",
-            "run_steal_once,run_shared_once,run_empty_cap,run_stress",
-            wasm_gob.to_str().unwrap(),
-            "-o",
-            wasm_out.to_str().unwrap(),
-        ])
-        .output()
-        .expect("build reactor wasm");
-    assert!(
-        build.status.success(),
-        "reactor wasm build failed:\n{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+  let wasm_gob = dir.join("m2_wasm_tel.gob");
+  let wasm_out = dir.join("m2_wasm_tel.wasm");
+  fs::write(&wasm_gob, wasm_src).expect("write m2_wasm_tel.gob");
+  let build = Command::new(&gob)
+    .args([
+      "build",
+      "--target",
+      "wasi",
+      "--reactor",
+      "--export",
+      "run_steal_once,run_shared_once,run_empty_cap,run_stress",
+      wasm_gob.to_str().unwrap(),
+      "-o",
+      wasm_out.to_str().unwrap(),
+    ])
+    .output()
+    .expect("build reactor wasm");
+  assert!(
+    build.status.success(),
+    "reactor wasm build failed:\n{}",
+    String::from_utf8_lossy(&build.stderr)
+  );
 
-    let wasm_bytes = fs::read(&wasm_out).expect("read reactor wasm");
-    let engine = wasmtime::Engine::default();
-    let module = wasmtime::Module::new(&engine, &wasm_bytes).expect("compile wasm");
-    let mut linker = wasmtime::Linker::<()>::new(&engine);
-    linker
-        .func_wrap("wasi_snapshot_preview1", "proc_exit", |_: i32| -> Result<(), wasmtime::Error> {
-            Err(wasmtime::Error::msg("proc_exit"))
-        })
-        .expect("proc_exit");
-    linker
-        .func_wrap(
-            "wasi_snapshot_preview1",
-            "fd_write",
-            |_: i32, _: i32, _: i32, _: i32| -> i32 { 0 },
-        )
-        .expect("fd_write");
-    let mut store = wasmtime::Store::new(&engine, ());
-    let inst = linker.instantiate(&mut store, &module).expect("instantiate");
-    let alloc_count = inst
-        .get_typed_func::<(), i32>(&mut store, "__gob_alloc_count")
-        .expect("__gob_alloc_count");
-    let live_allocs = inst
-        .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
-        .expect("__gob_live_allocs");
-    let run_steal = inst
-        .get_typed_func::<(), i64>(&mut store, "run_steal_once")
-        .expect("run_steal_once");
-    let run_shared = inst
-        .get_typed_func::<(), i64>(&mut store, "run_shared_once")
-        .expect("run_shared_once");
-    let run_empty_cap = inst
-        .get_typed_func::<(), i64>(&mut store, "run_empty_cap")
-        .expect("run_empty_cap");
-    let run_stress = inst
-        .get_typed_func::<(), i64>(&mut store, "run_stress")
-        .expect("run_stress");
+  let wasm_bytes = fs::read(&wasm_out).expect("read reactor wasm");
+  let engine = wasmtime::Engine::default();
+  let module = wasmtime::Module::new(&engine, &wasm_bytes).expect("compile wasm");
+  let mut linker = wasmtime::Linker::<()>::new(&engine);
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "proc_exit",
+      |_: i32| -> Result<(), wasmtime::Error> { Err(wasmtime::Error::msg("proc_exit")) },
+    )
+    .expect("proc_exit");
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "fd_write",
+      |_: i32, _: i32, _: i32, _: i32| -> i32 { 0 },
+    )
+    .expect("fd_write");
+  let mut store = wasmtime::Store::new(&engine, ());
+  let inst = linker.instantiate(&mut store, &module).expect("instantiate");
+  let alloc_count = inst.get_typed_func::<(), i32>(&mut store, "__gob_alloc_count").expect("__gob_alloc_count");
+  let live_allocs = inst.get_typed_func::<(), i32>(&mut store, "__gob_live_allocs").expect("__gob_live_allocs");
+  let run_steal = inst.get_typed_func::<(), i64>(&mut store, "run_steal_once").expect("run_steal_once");
+  let run_shared = inst.get_typed_func::<(), i64>(&mut store, "run_shared_once").expect("run_shared_once");
+  let run_empty_cap = inst.get_typed_func::<(), i64>(&mut store, "run_empty_cap").expect("run_empty_cap");
+  let run_stress = inst.get_typed_func::<(), i64>(&mut store, "run_stress").expect("run_stress");
 
-    let live0 = live_allocs.call(&mut store, ()).unwrap();
-    let a0 = alloc_count.call(&mut store, ()).unwrap();
-    assert_eq!(run_steal.call(&mut store, ()).unwrap(), 1024);
-    let a1 = alloc_count.call(&mut store, ()).unwrap();
-    let live1 = live_allocs.call(&mut store, ()).unwrap();
-    // Steal path: Vec hdr + Vec data + stolen String hdr + Ok(s) enum box = 4 (NO 2nd payload!)
-    let steal_allocs = a1 - a0;
-    assert_eq!(steal_allocs, 4, "expected 4 allocs (Vec hdr + data + stolen String hdr + Ok box, NO payload copy), got {steal_allocs}");
-    assert_eq!(live1, live0, "unique steal leaked");
+  let live0 = live_allocs.call(&mut store, ()).unwrap();
+  let a0 = alloc_count.call(&mut store, ()).unwrap();
+  assert_eq!(run_steal.call(&mut store, ()).unwrap(), 1024);
+  let a1 = alloc_count.call(&mut store, ()).unwrap();
+  let live1 = live_allocs.call(&mut store, ()).unwrap();
+  // Steal path: Vec hdr + Vec data + stolen String hdr + Ok(s) enum box = 4 (NO 2nd payload!)
+  let steal_allocs = a1 - a0;
+  assert_eq!(
+    steal_allocs, 4,
+    "expected 4 allocs (Vec hdr + data + stolen String hdr + Ok box, NO payload copy), got {steal_allocs}"
+  );
+  assert_eq!(live1, live0, "unique steal leaked");
 
-    let a2 = alloc_count.call(&mut store, ()).unwrap();
-    assert_eq!(run_shared.call(&mut store, ()).unwrap(), 2048);
-    let a3 = alloc_count.call(&mut store, ()).unwrap();
-    let live2 = live_allocs.call(&mut store, ()).unwrap();
-    // Shared path: Vec hdr + Vec data + String hdr + String data copy + Ok(s) enum box = 5 (steal + 1 payload copy!)
-    let shared_allocs = a3 - a2;
-    assert_eq!(shared_allocs, 5, "expected 5 allocs (Vec hdr + data + copied String hdr + data + Ok box), got {shared_allocs}");
-    assert_eq!(shared_allocs - steal_allocs, 1, "shared path must allocate exactly 1 more block (payload copy)");
-    assert_eq!(live2, live0, "shared copy leaked");
+  let a2 = alloc_count.call(&mut store, ()).unwrap();
+  assert_eq!(run_shared.call(&mut store, ()).unwrap(), 2048);
+  let a3 = alloc_count.call(&mut store, ()).unwrap();
+  let live2 = live_allocs.call(&mut store, ()).unwrap();
+  // Shared path: Vec hdr + Vec data + String hdr + String data copy + Ok(s) enum box = 5 (steal + 1 payload copy!)
+  let shared_allocs = a3 - a2;
+  assert_eq!(
+    shared_allocs, 5,
+    "expected 5 allocs (Vec hdr + data + copied String hdr + data + Ok box), got {shared_allocs}"
+  );
+  assert_eq!(
+    shared_allocs - steal_allocs,
+    1,
+    "shared path must allocate exactly 1 more block (payload copy)"
+  );
+  assert_eq!(live2, live0, "shared copy leaked");
 
-    assert_eq!(run_empty_cap.call(&mut store, ()).unwrap(), 0);
-    assert_eq!(live_allocs.call(&mut store, ()).unwrap(), live0, "empty cap>0 leaked");
+  assert_eq!(run_empty_cap.call(&mut store, ()).unwrap(), 0);
+  assert_eq!(live_allocs.call(&mut store, ()).unwrap(), live0, "empty cap>0 leaked");
 
-    assert_eq!(run_stress.call(&mut store, ()).unwrap(), 1_024_000);
-    assert_eq!(live_allocs.call(&mut store, ()).unwrap(), live0, "1000-iter stress leaked");
+  assert_eq!(run_stress.call(&mut store, ()).unwrap(), 1_024_000);
+  assert_eq!(live_allocs.call(&mut store, ()).unwrap(), live0, "1000-iter stress leaked");
 
-    let _ = fs::remove_dir_all(&dir);
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn e2e_string_bytes_m2_steal_parity_and_zero_leak() {
-    let gob = gob_binary();
-    let dir = fresh_temp_dir("m2_bytes_steal");
+  let gob = gob_binary();
+  let dir = fresh_temp_dir("m2_bytes_steal");
 
-    let src = r#"use std::collections::vec;
+  let src = r#"use std::collections::vec;
 use std::string;
 
 fn unwrap_s(r: Result[String, ParseError]) -> String {
@@ -943,11 +918,11 @@ fn main() with(Console) {
 }
 "#;
 
-    let path = dir.join("m2_p2_cases.gob");
-    fs::write(&path, src).expect("write m2_p2_cases.gob");
+  let path = dir.join("m2_p2_cases.gob");
+  fs::write(&path, src).expect("write m2_p2_cases.gob");
 
-    // Verify fused pipeline still uses SourceLoop::StringBytes (zero U8VecFromString in fused helper)
-    let fused_src = r#"use std::string;
+  // Verify fused pipeline still uses SourceLoop::StringBytes (zero U8VecFromString in fused helper)
+  let fused_src = r#"use std::string;
 fn fused_only(s: String) -> usize {
   s.bytes().filter(|b| b >= b'0' && b <= b'9').count()
 }
@@ -955,48 +930,52 @@ fn main() with(Console) {
   println("{fused_only("a1b2c3")}");
 }
 "#;
-    let fused_path = dir.join("m2_p2_fused.gob");
-    fs::write(&fused_path, fused_src).expect("write m2_p2_fused.gob");
-    let emit_ir = Command::new(gob)
-        .args(["build", "--target", "wasi", "--emit-ir", fused_path.to_str().unwrap()])
-        .output()
-        .expect("emit ir fused");
-    assert!(emit_ir.status.success(), "emit ir failed: {}", String::from_utf8_lossy(&emit_ir.stderr));
-    let ir_text = String::from_utf8_lossy(&emit_ir.stdout);
-    assert!(
-        !ir_text.contains("U8VecFromString"),
-        "fused s.bytes().filter().count() must keep SourceLoop::StringBytes, not emit U8VecFromString"
-    );
+  let fused_path = dir.join("m2_p2_fused.gob");
+  fs::write(&fused_path, fused_src).expect("write m2_p2_fused.gob");
+  let emit_ir = Command::new(gob)
+    .args(["build", "--target", "wasi", "--emit-ir", fused_path.to_str().unwrap()])
+    .output()
+    .expect("emit ir fused");
+  assert!(
+    emit_ir.status.success(),
+    "emit ir failed: {}",
+    String::from_utf8_lossy(&emit_ir.stderr)
+  );
+  let ir_text = String::from_utf8_lossy(&emit_ir.stdout);
+  assert!(
+    !ir_text.contains("U8VecFromString"),
+    "fused s.bytes().filter().count() must keep SourceLoop::StringBytes, not emit U8VecFromString"
+  );
 
-    // Native run
-    let nat_out = Command::new(gob)
-        .args(["exec", "--no-cache", "--target", "native", path.to_str().unwrap()])
-        .output()
-        .expect("run native m2_p2_cases");
-    assert!(
-        nat_out.status.success(),
-        "native m2_p2_cases failed:\nstdout={}\nstderr={}",
-        String::from_utf8_lossy(&nat_out.stdout),
-        String::from_utf8_lossy(&nat_out.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&nat_out.stdout), "M2_P2_OK\n");
+  // Native run
+  let nat_out = Command::new(gob)
+    .args(["exec", "--no-cache", "--target", "native", path.to_str().unwrap()])
+    .output()
+    .expect("run native m2_p2_cases");
+  assert!(
+    nat_out.status.success(),
+    "native m2_p2_cases failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&nat_out.stdout),
+    String::from_utf8_lossy(&nat_out.stderr)
+  );
+  assert_eq!(String::from_utf8_lossy(&nat_out.stdout), "M2_P2_OK\n");
 
-    // WASI run
-    let wasi_out = Command::new(gob)
-        .args(["exec", "--no-cache", "--target", "wasi", path.to_str().unwrap()])
-        .output()
-        .expect("run wasi m2_p2_cases");
-    assert!(
-        wasi_out.status.success(),
-        "wasi m2_p2_cases failed:\nstdout={}\nstderr={}",
-        String::from_utf8_lossy(&wasi_out.stdout),
-        String::from_utf8_lossy(&wasi_out.stderr)
-    );
-    assert_eq!(wasi_out.stdout, nat_out.stdout);
+  // WASI run
+  let wasi_out = Command::new(gob)
+    .args(["exec", "--no-cache", "--target", "wasi", path.to_str().unwrap()])
+    .output()
+    .expect("run wasi m2_p2_cases");
+  assert!(
+    wasi_out.status.success(),
+    "wasi m2_p2_cases failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&wasi_out.stdout),
+    String::from_utf8_lossy(&wasi_out.stderr)
+  );
+  assert_eq!(wasi_out.stdout, nat_out.stdout);
 
-    // Core Wasm reactor telemetry check: prove rc == 1 steal allocates 1 fewer block than rc >= 2
-    // and __gob_live_allocs stays exact across empty cap > 0, static literals, round-trip, and stress.
-    let wasm_src = r#"use std::collections::vec;
+  // Core Wasm reactor telemetry check: prove rc == 1 steal allocates 1 fewer block than rc >= 2
+  // and __gob_live_allocs stays exact across empty cap > 0, static literals, round-trip, and stress.
+  let wasm_src = r#"use std::collections::vec;
 use std::string;
 
 fn run_steal_once() -> usize {
@@ -1032,96 +1011,94 @@ fn main() with(Console) {
   println("{run_steal_once()},{run_shared_once()},{run_empty_cap()},{run_static_lit()},{run_stress()}");
 }
 "#;
-    let wasm_gob = dir.join("m2_p2_wasm_tel.gob");
-    let wasm_out = dir.join("m2_p2_wasm_tel.wasm");
-    fs::write(&wasm_gob, wasm_src).expect("write m2_p2_wasm_tel.gob");
-    let build = Command::new(gob)
-        .args([
-            "build",
-            "--target",
-            "wasi",
-            "--reactor",
-            "--export",
-            "run_steal_once,run_shared_once,run_empty_cap,run_static_lit,run_stress",
-            wasm_gob.to_str().unwrap(),
-            "-o",
-            wasm_out.to_str().unwrap(),
-        ])
-        .output()
-        .expect("build reactor wasm");
-    assert!(
-        build.status.success(),
-        "reactor wasm build failed:\n{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+  let wasm_gob = dir.join("m2_p2_wasm_tel.gob");
+  let wasm_out = dir.join("m2_p2_wasm_tel.wasm");
+  fs::write(&wasm_gob, wasm_src).expect("write m2_p2_wasm_tel.gob");
+  let build = Command::new(gob)
+    .args([
+      "build",
+      "--target",
+      "wasi",
+      "--reactor",
+      "--export",
+      "run_steal_once,run_shared_once,run_empty_cap,run_static_lit,run_stress",
+      wasm_gob.to_str().unwrap(),
+      "-o",
+      wasm_out.to_str().unwrap(),
+    ])
+    .output()
+    .expect("build reactor wasm");
+  assert!(
+    build.status.success(),
+    "reactor wasm build failed:\n{}",
+    String::from_utf8_lossy(&build.stderr)
+  );
 
-    let wasm_bytes = fs::read(&wasm_out).expect("read reactor wasm");
-    let engine = wasmtime::Engine::default();
-    let module = wasmtime::Module::new(&engine, &wasm_bytes).expect("compile wasm");
-    let mut linker = wasmtime::Linker::<()>::new(&engine);
-    linker
-        .func_wrap("wasi_snapshot_preview1", "proc_exit", |_: i32| -> Result<(), wasmtime::Error> {
-            Err(wasmtime::Error::msg("proc_exit"))
-        })
-        .expect("proc_exit");
-    linker
-        .func_wrap(
-            "wasi_snapshot_preview1",
-            "fd_write",
-            |_: i32, _: i32, _: i32, _: i32| -> i32 { 0 },
-        )
-        .expect("fd_write");
-    let mut store = wasmtime::Store::new(&engine, ());
-    let inst = linker.instantiate(&mut store, &module).expect("instantiate");
-    let alloc_count = inst
-        .get_typed_func::<(), i32>(&mut store, "__gob_alloc_count")
-        .expect("__gob_alloc_count");
-    let live_allocs = inst
-        .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
-        .expect("__gob_live_allocs");
-    let run_steal = inst
-        .get_typed_func::<(), i64>(&mut store, "run_steal_once")
-        .expect("run_steal_once");
-    let run_shared = inst
-        .get_typed_func::<(), i64>(&mut store, "run_shared_once")
-        .expect("run_shared_once");
-    let run_empty_cap = inst
-        .get_typed_func::<(), i64>(&mut store, "run_empty_cap")
-        .expect("run_empty_cap");
-    let run_static_lit = inst
-        .get_typed_func::<(), i64>(&mut store, "run_static_lit")
-        .expect("run_static_lit");
-    let run_stress = inst
-        .get_typed_func::<(), i64>(&mut store, "run_stress")
-        .expect("run_stress");
+  let wasm_bytes = fs::read(&wasm_out).expect("read reactor wasm");
+  let engine = wasmtime::Engine::default();
+  let module = wasmtime::Module::new(&engine, &wasm_bytes).expect("compile wasm");
+  let mut linker = wasmtime::Linker::<()>::new(&engine);
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "proc_exit",
+      |_: i32| -> Result<(), wasmtime::Error> { Err(wasmtime::Error::msg("proc_exit")) },
+    )
+    .expect("proc_exit");
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "fd_write",
+      |_: i32, _: i32, _: i32, _: i32| -> i32 { 0 },
+    )
+    .expect("fd_write");
+  let mut store = wasmtime::Store::new(&engine, ());
+  let inst = linker.instantiate(&mut store, &module).expect("instantiate");
+  let alloc_count = inst.get_typed_func::<(), i32>(&mut store, "__gob_alloc_count").expect("__gob_alloc_count");
+  let live_allocs = inst.get_typed_func::<(), i32>(&mut store, "__gob_live_allocs").expect("__gob_live_allocs");
+  let run_steal = inst.get_typed_func::<(), i64>(&mut store, "run_steal_once").expect("run_steal_once");
+  let run_shared = inst.get_typed_func::<(), i64>(&mut store, "run_shared_once").expect("run_shared_once");
+  let run_empty_cap = inst.get_typed_func::<(), i64>(&mut store, "run_empty_cap").expect("run_empty_cap");
+  let run_static_lit = inst.get_typed_func::<(), i64>(&mut store, "run_static_lit").expect("run_static_lit");
+  let run_stress = inst.get_typed_func::<(), i64>(&mut store, "run_stress").expect("run_stress");
 
-    let live0 = live_allocs.call(&mut store, ()).unwrap();
-    let a0 = alloc_count.call(&mut store, ()).unwrap();
-    assert_eq!(run_steal.call(&mut store, ()).unwrap(), 1024);
-    let a1 = alloc_count.call(&mut store, ()).unwrap();
-    let live1 = live_allocs.call(&mut store, ()).unwrap();
-    let steal_allocs = a1 - a0;
-    // Phase 1 + Phase 2 round-trip: Vec0(hdr+data) + Str hdr + Ok box + Vec1 hdr = 5 allocs (NO 2nd payload!)
-    assert_eq!(steal_allocs, 5, "expected 5 allocs on unique round-trip steal, got {steal_allocs}");
-    assert_eq!(live1, live0, "unique steal leaked");
+  let live0 = live_allocs.call(&mut store, ()).unwrap();
+  let a0 = alloc_count.call(&mut store, ()).unwrap();
+  assert_eq!(run_steal.call(&mut store, ()).unwrap(), 1024);
+  let a1 = alloc_count.call(&mut store, ()).unwrap();
+  let live1 = live_allocs.call(&mut store, ()).unwrap();
+  let steal_allocs = a1 - a0;
+  // Phase 1 + Phase 2 round-trip: Vec0(hdr+data) + Str hdr + Ok box + Vec1 hdr = 5 allocs (NO 2nd payload!)
+  assert_eq!(
+    steal_allocs, 5,
+    "expected 5 allocs on unique round-trip steal, got {steal_allocs}"
+  );
+  assert_eq!(live1, live0, "unique steal leaked");
 
-    let a2 = alloc_count.call(&mut store, ()).unwrap();
-    assert_eq!(run_shared.call(&mut store, ()).unwrap(), 2048);
-    let a3 = alloc_count.call(&mut store, ()).unwrap();
-    let live2 = live_allocs.call(&mut store, ()).unwrap();
-    let shared_allocs = a3 - a2;
-    assert_eq!(shared_allocs, 6, "expected 6 allocs on shared string::bytes copy, got {shared_allocs}");
-    assert_eq!(shared_allocs - steal_allocs, 1, "shared path must allocate exactly 1 more block (payload copy)");
-    assert_eq!(live2, live0, "shared copy leaked");
+  let a2 = alloc_count.call(&mut store, ()).unwrap();
+  assert_eq!(run_shared.call(&mut store, ()).unwrap(), 2048);
+  let a3 = alloc_count.call(&mut store, ()).unwrap();
+  let live2 = live_allocs.call(&mut store, ()).unwrap();
+  let shared_allocs = a3 - a2;
+  assert_eq!(
+    shared_allocs, 6,
+    "expected 6 allocs on shared string::bytes copy, got {shared_allocs}"
+  );
+  assert_eq!(
+    shared_allocs - steal_allocs,
+    1,
+    "shared path must allocate exactly 1 more block (payload copy)"
+  );
+  assert_eq!(live2, live0, "shared copy leaked");
 
-    assert_eq!(run_empty_cap.call(&mut store, ()).unwrap(), 0);
-    assert_eq!(live_allocs.call(&mut store, ()).unwrap(), live0, "empty cap>0 leaked");
+  assert_eq!(run_empty_cap.call(&mut store, ()).unwrap(), 0);
+  assert_eq!(live_allocs.call(&mut store, ()).unwrap(), live0, "empty cap>0 leaked");
 
-    assert_eq!(run_static_lit.call(&mut store, ()).unwrap(), 15);
-    assert_eq!(live_allocs.call(&mut store, ()).unwrap(), live0, "static literal leaked");
+  assert_eq!(run_static_lit.call(&mut store, ()).unwrap(), 15);
+  assert_eq!(live_allocs.call(&mut store, ()).unwrap(), live0, "static literal leaked");
 
-    assert_eq!(run_stress.call(&mut store, ()).unwrap(), 1_024_000);
-    assert_eq!(live_allocs.call(&mut store, ()).unwrap(), live0, "1000-iter stress leaked");
+  assert_eq!(run_stress.call(&mut store, ()).unwrap(), 1_024_000);
+  assert_eq!(live_allocs.call(&mut store, ()).unwrap(), live0, "1000-iter stress leaked");
 
-    let _ = fs::remove_dir_all(&dir);
+  let _ = fs::remove_dir_all(&dir);
 }

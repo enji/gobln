@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gobln::{check_program, parse_source};
 use gobln_ir::{
-    FnEffectFlags, IrInst, IrModule, OptOptions, Terminator, compute_fn_effect_flags,
-    lower_program, lower_program_raw, optimize_pre_rc,
+  FnEffectFlags, IrInst, IrModule, OptOptions, Terminator, compute_fn_effect_flags, lower_program, lower_program_raw,
+  optimize_pre_rc,
 };
 use gobln_llvm::{EmitMode, OptLevel, emit_llvm_ir, optimize_llvm_ir};
 use gobln_syntax::diagnostic::E0208_INVALID_OPERATION;
@@ -35,226 +35,188 @@ static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 struct ProcExit(i32);
 
 impl std::fmt::Display for ProcExit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "proc_exit({})", self.0)
-    }
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "proc_exit({})", self.0)
+  }
 }
 
 impl std::error::Error for ProcExit {}
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
-    let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!(
-        "gobln_unfold_recipes_{tag}_{}_{id}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+  let dir = std::env::temp_dir().join(format!("gobln_unfold_recipes_{tag}_{}_{id}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).expect("create temp dir");
+  dir
 }
 
 fn gob_binary() -> &'static PathBuf {
-    GOB_BIN.get_or_init(|| {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let rt_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-runtime"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("build gobln-runtime");
-        assert!(rt_status.success());
-        let cli_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("build gob");
-        assert!(cli_status.success());
-        manifest_dir.join("target/debug/gob")
-    })
+  GOB_BIN.get_or_init(|| {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let rt_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-runtime"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("build gobln-runtime");
+    assert!(rt_status.success());
+    let cli_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("build gob");
+    assert!(cli_status.success());
+    manifest_dir.join("target/debug/gob")
+  })
 }
 
 fn compile_ir(src: &str) -> IrModule {
-    let ast = parse_source("test.gob", src).expect("parse ok");
-    let typed =
-        check_program("test.gob", src, &ast).unwrap_or_else(|e| panic!("typeck failed: {e:?}"));
-    lower_program(&typed)
+  let ast = parse_source("test.gob", src).expect("parse ok");
+  let typed = check_program("test.gob", src, &ast).unwrap_or_else(|e| panic!("typeck failed: {e:?}"));
+  lower_program(&typed)
 }
 
 fn run_wasm_checked(src: &str) -> (i32, String, i32) {
-    let ir = compile_ir(src);
-    let wasm_bytes = emit_wasm(&ir);
-    wasmparser::Validator::new()
-        .validate_all(&wasm_bytes)
-        .expect("emitted .wasm must pass wasmparser validation");
+  let ir = compile_ir(src);
+  let wasm_bytes = emit_wasm(&ir);
+  wasmparser::Validator::new()
+    .validate_all(&wasm_bytes)
+    .expect("emitted .wasm must pass wasmparser validation");
 
-    let engine = Engine::default();
-    let module = Module::new(&engine, &wasm_bytes).expect("wasmtime load");
-    let mut linker = Linker::new(&engine);
-    linker
-        .func_wrap(
-            "wasi_snapshot_preview1",
-            "proc_exit",
-            |_caller: Caller<'_, Vec<u8>>, code: i32| -> Result<(), wasmtime::Error> {
-                Err(wasmtime::Error::new(ProcExit(code)))
-            },
-        )
-        .expect("proc_exit");
-    linker
-        .func_wrap(
-            "wasi_snapshot_preview1",
-            "fd_write",
-            |mut caller: Caller<'_, Vec<u8>>,
-             _fd: i32,
-             iovs: i32,
-             iovs_len: i32,
-             nwritten: i32|
-             -> i32 {
-                let mem = caller
-                    .get_export("memory")
-                    .and_then(|e| e.into_memory())
-                    .unwrap();
-                let mut total = 0u32;
-                for i in 0..iovs_len {
-                    let base = (iovs + i * 8) as usize;
-                    let mut buf = [0u8; 8];
-                    mem.read(&caller, base, &mut buf).unwrap();
-                    let ptr = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
-                    let len = u32::from_le_bytes(buf[4..8].try_into().unwrap()) as usize;
-                    let mut data = vec![0u8; len];
-                    mem.read(&caller, ptr, &mut data).unwrap();
-                    caller.data_mut().extend_from_slice(&data);
-                    total += len as u32;
-                }
-                mem.write(&mut caller, nwritten as usize, &total.to_le_bytes())
-                    .unwrap();
-                0
-            },
-        )
-        .expect("fd_write");
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("wasmtime load");
+  let mut linker = Linker::new(&engine);
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "proc_exit",
+      |_caller: Caller<'_, Vec<u8>>, code: i32| -> Result<(), wasmtime::Error> { Err(wasmtime::Error::new(ProcExit(code))) },
+    )
+    .expect("proc_exit");
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "fd_write",
+      |mut caller: Caller<'_, Vec<u8>>, _fd: i32, iovs: i32, iovs_len: i32, nwritten: i32| -> i32 {
+        let mem = caller.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        let mut total = 0u32;
+        for i in 0..iovs_len {
+          let base = (iovs + i * 8) as usize;
+          let mut buf = [0u8; 8];
+          mem.read(&caller, base, &mut buf).unwrap();
+          let ptr = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
+          let len = u32::from_le_bytes(buf[4..8].try_into().unwrap()) as usize;
+          let mut data = vec![0u8; len];
+          mem.read(&caller, ptr, &mut data).unwrap();
+          caller.data_mut().extend_from_slice(&data);
+          total += len as u32;
+        }
+        mem.write(&mut caller, nwritten as usize, &total.to_le_bytes()).unwrap();
+        0
+      },
+    )
+    .expect("fd_write");
 
-    let mut store = Store::new(&engine, Vec::new());
-    let instance = linker
-        .instantiate(&mut store, &module)
-        .expect("instantiate");
-    let start = instance
-        .get_typed_func::<(), ()>(&mut store, "_start")
-        .expect("_start");
-    let live_fn = instance
-        .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
-        .expect("__gob_live_allocs");
-    let code = match start.call(&mut store, ()) {
-        Ok(()) => 0,
-        Err(err) => match err.downcast_ref::<ProcExit>() {
-            Some(ProcExit(c)) => *c,
-            None => panic!("wasmtime trapped unexpectedly: {err:?}"),
-        },
-    };
-    let live = live_fn.call(&mut store, ()).expect("live_allocs");
-    let stdout = String::from_utf8(store.into_data()).expect("utf8 stdout");
-    (code, stdout, live)
+  let mut store = Store::new(&engine, Vec::new());
+  let instance = linker.instantiate(&mut store, &module).expect("instantiate");
+  let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start");
+  let live_fn = instance.get_typed_func::<(), i32>(&mut store, "__gob_live_allocs").expect("__gob_live_allocs");
+  let code = match start.call(&mut store, ()) {
+    Ok(()) => 0,
+    Err(err) => match err.downcast_ref::<ProcExit>() {
+      Some(ProcExit(c)) => *c,
+      None => panic!("wasmtime trapped unexpectedly: {err:?}"),
+    },
+  };
+  let live = live_fn.call(&mut store, ()).expect("live_allocs");
+  let stdout = String::from_utf8(store.into_data()).expect("utf8 stdout");
+  (code, stdout, live)
 }
 
 fn verify_llvm_opt(src: &str) {
-    let ir = compile_ir(src);
-    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
-    let _ = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("LLVM opt -O2 verifier must pass");
+  let ir = compile_ir(src);
+  let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  let _ = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("LLVM opt -O2 verifier must pass");
 }
 
 fn run_native(tag: &str, src: &str) -> String {
-    let bin = gob_binary();
-    let dir = fresh_temp_dir(tag);
-    let file = dir.join(format!("{tag}.gob"));
-    fs::write(&file, src).expect("write source");
-    let out = Command::new(bin)
-        .args(["exec", "--no-cache", "--target", "native"])
-        .arg(&file)
-        .output()
-        .expect("run gob native");
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(
-        out.status.success(),
-        "native `{tag}` failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    let _ = fs::remove_dir_all(&dir);
-    stdout
+  let bin = gob_binary();
+  let dir = fresh_temp_dir(tag);
+  let file = dir.join(format!("{tag}.gob"));
+  fs::write(&file, src).expect("write source");
+  let out = Command::new(bin)
+    .args(["exec", "--no-cache", "--target", "native"])
+    .arg(&file)
+    .output()
+    .expect("run gob native");
+  let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+  let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+  assert!(
+    out.status.success(),
+    "native `{tag}` failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+  );
+  let _ = fs::remove_dir_all(&dir);
+  stdout
 }
 
 fn run_both_targets(tag: &str, src: &str, expected_stdout: &str) {
-    let (code, wasm_out, live) = run_wasm_checked(src);
-    assert_eq!(
-        code, 0,
-        "`{tag}` wasm exited with {code}, stdout:\n{wasm_out}"
-    );
-    assert_eq!(wasm_out, expected_stdout, "`{tag}` wasm stdout mismatch");
-    assert_eq!(live, 0, "`{tag}` wasm leaked {live} allocations");
-    verify_llvm_opt(src);
-    let native_out = run_native(tag, src);
-    assert_eq!(
-        native_out, expected_stdout,
-        "`{tag}` native stdout mismatch"
-    );
+  let (code, wasm_out, live) = run_wasm_checked(src);
+  assert_eq!(code, 0, "`{tag}` wasm exited with {code}, stdout:\n{wasm_out}");
+  assert_eq!(wasm_out, expected_stdout, "`{tag}` wasm stdout mismatch");
+  assert_eq!(live, 0, "`{tag}` wasm leaked {live} allocations");
+  verify_llvm_opt(src);
+  let native_out = run_native(tag, src);
+  assert_eq!(native_out, expected_stdout, "`{tag}` native stdout mismatch");
 }
 
 fn count_insts(f: &gobln_ir::IrFunction) -> (usize, usize, usize, usize, usize, usize) {
-    let mut backedges = 0usize;
-    let mut vec_ops = 0usize;
-    let mut call_indirect = 0usize;
-    let mut struct_new = 0usize;
-    let mut enum_new = 0usize;
-    let mut struct_get = 0usize;
-    for bb in &f.blocks {
-        for inst in &bb.insts {
-            match inst {
-                IrInst::VecNew { .. } | IrInst::VecWithCapacity { .. } | IrInst::VecPush { .. } => {
-                    vec_ops += 1
-                }
-                IrInst::CallIndirect { .. } => call_indirect += 1,
-                IrInst::StructNew { .. } => struct_new += 1,
-                IrInst::EnumNew { .. } => enum_new += 1,
-                IrInst::StructGet { .. } => struct_get += 1,
-                _ => {}
-            }
-        }
-        let check_edge = |target: gobln_ir::BlockId| target.0 <= bb.id.0;
-        match &bb.term {
-            Terminator::Jump { target } if check_edge(*target) => backedges += 1,
-            Terminator::Branch {
-                then_bb, else_bb, ..
-            } => {
-                if check_edge(*then_bb) {
-                    backedges += 1;
-                }
-                if check_edge(*else_bb) {
-                    backedges += 1;
-                }
-            }
-            Terminator::Switch { cases, default, .. } => {
-                if check_edge(*default) {
-                    backedges += 1;
-                }
-                for (_, t) in cases {
-                    if check_edge(*t) {
-                        backedges += 1;
-                    }
-                }
-            }
-            _ => {}
-        }
+  let mut backedges = 0usize;
+  let mut vec_ops = 0usize;
+  let mut call_indirect = 0usize;
+  let mut struct_new = 0usize;
+  let mut enum_new = 0usize;
+  let mut struct_get = 0usize;
+  for bb in &f.blocks {
+    for inst in &bb.insts {
+      match inst {
+        IrInst::VecNew { .. } | IrInst::VecWithCapacity { .. } | IrInst::VecPush { .. } => vec_ops += 1,
+        IrInst::CallIndirect { .. } => call_indirect += 1,
+        IrInst::StructNew { .. } => struct_new += 1,
+        IrInst::EnumNew { .. } => enum_new += 1,
+        IrInst::StructGet { .. } => struct_get += 1,
+        _ => {}
+      }
     }
-    (
-        backedges,
-        vec_ops,
-        call_indirect,
-        struct_new,
-        enum_new,
-        struct_get,
-    )
+    let check_edge = |target: gobln_ir::BlockId| target.0 <= bb.id.0;
+    match &bb.term {
+      Terminator::Jump { target } if check_edge(*target) => backedges += 1,
+      Terminator::Branch { then_bb, else_bb, .. } => {
+        if check_edge(*then_bb) {
+          backedges += 1;
+        }
+        if check_edge(*else_bb) {
+          backedges += 1;
+        }
+      }
+      Terminator::Switch { cases, default, .. } => {
+        if check_edge(*default) {
+          backedges += 1;
+        }
+        for (_, t) in cases {
+          if check_edge(*t) {
+            backedges += 1;
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+  (backedges, vec_ops, call_indirect, struct_new, enum_new, struct_get)
 }
 
 #[test]
 fn ir_metrics_triangles_unfold_sroa_and_effect_flags() {
-    // 1. Bound `triangles` recipe fuses into 1 loop with 0 Vec ops, 0 CallIndirect, 0 recipe StructNew.
-    let tri_src = r#"
+  // 1. Bound `triangles` recipe fuses into 1 loop with 0 Vec ops, 0 CallIndirect, 0 recipe StructNew.
+  let tri_src = r#"
 fn count_divisors(n: i64) -> i64 {
   (1..).take_while(|d| d * d <= n).fold(0, |acc, d| {
     if n % d == 0 {
@@ -277,85 +239,67 @@ fn main() {
   let _ = find_tri(5) + find_tri(10);
 }
 "#;
-    let tri_ast = parse_source("tri.gob", tri_src).expect("parse");
-    let tri_typed = check_program("tri.gob", tri_src, &tri_ast).expect("typeck");
-    let mut tri_ir = lower_program_raw(&tri_typed);
-    optimize_pre_rc(
-        &mut tri_ir,
-        &OptOptions {
-            inline: false,
-            ..OptOptions::default()
-        },
-    );
-    let find_tri = tri_ir
-        .functions
-        .iter()
-        .find(|f| f.name == "find_tri")
-        .expect("find_tri");
-    let (backedges, vec_ops, call_indirect, struct_new, _enum_new, _) = count_insts(find_tri);
-    assert_eq!(
-        backedges, 1,
-        "triangles.find must fuse into 1 loop (got {backedges})"
-    );
-    assert_eq!(
-        vec_ops, 0,
-        "triangles.find must allocate 0 Vecs (got {vec_ops})"
-    );
-    assert_eq!(
-        call_indirect, 0,
-        "triangles.find must emit 0 CallIndirect (got {call_indirect})"
-    );
-    assert_eq!(
-        struct_new, 0,
-        "triangles.find must emit 0 recipe StructNew (got {struct_new})"
-    );
+  let tri_ast = parse_source("tri.gob", tri_src).expect("parse");
+  let tri_typed = check_program("tri.gob", tri_src, &tri_ast).expect("typeck");
+  let mut tri_ir = lower_program_raw(&tri_typed);
+  optimize_pre_rc(
+    &mut tri_ir,
+    &OptOptions {
+      inline: false,
+      ..OptOptions::default()
+    },
+  );
+  let find_tri = tri_ir.functions.iter().find(|f| f.name == "find_tri").expect("find_tri");
+  let (backedges, vec_ops, call_indirect, struct_new, _enum_new, _) = count_insts(find_tri);
+  assert_eq!(backedges, 1, "triangles.find must fuse into 1 loop (got {backedges})");
+  assert_eq!(vec_ops, 0, "triangles.find must allocate 0 Vecs (got {vec_ops})");
+  assert_eq!(
+    call_indirect, 0,
+    "triangles.find must emit 0 CallIndirect (got {call_indirect})"
+  );
+  assert_eq!(
+    struct_new, 0,
+    "triangles.find must emit 0 recipe StructNew (got {struct_new})"
+  );
 
-    // 2. `unfold((0, 1), |(a, b)| Some((a, (b, a + b)))).take(10).sum()` before vs after Phase 1+2 SROA.
-    let fib_src = r#"
+  // 2. `unfold((0, 1), |(a, b)| Some((a, (b, a + b)))).take(10).sum()` before vs after Phase 1+2 SROA.
+  let fib_src = r#"
 fn fib_sum() -> i64 {
   unfold((0, 1), |(a, b)| Some((a, (b, a + b)))).take(10).sum()
 }
 
 fn main() {}
 "#;
-    let ast = parse_source("fib.gob", fib_src).expect("parse ok");
-    let typed = check_program("fib.gob", fib_src, &ast).expect("typeck ok");
-    let raw_ir = lower_program_raw(&typed);
-    let raw_fib = raw_ir
-        .functions
-        .iter()
-        .find(|f| f.name == "fib_sum")
-        .expect("fib_sum");
-    let (_, _, _, raw_struct, raw_enum, _) = count_insts(raw_fib);
+  let ast = parse_source("fib.gob", fib_src).expect("parse ok");
+  let typed = check_program("fib.gob", fib_src, &ast).expect("typeck ok");
+  let raw_ir = lower_program_raw(&typed);
+  let raw_fib = raw_ir.functions.iter().find(|f| f.name == "fib_sum").expect("fib_sum");
+  let (_, _, _, raw_struct, raw_enum, _) = count_insts(raw_fib);
 
-    let mut opt_ir = lower_program_raw(&typed);
-    optimize_pre_rc(&mut opt_ir, &OptOptions::default());
-    let opt_fib = opt_ir
-        .functions
-        .iter()
-        .find(|f| f.name == "fib_sum")
-        .expect("fib_sum");
-    let (_, opt_vec, opt_ci, opt_struct, opt_enum, _) = count_insts(opt_fib);
-    eprintln!(
-        "unfold fib_sum IR: raw(StructNew={raw_struct}, EnumNew={raw_enum}) -> opt(StructNew={opt_struct}, EnumNew={opt_enum}, Vec={opt_vec}, CallIndirect={opt_ci})"
-    );
-    assert_eq!(opt_vec, 0, "unfold fib_sum must allocate 0 Vecs");
-    assert_eq!(opt_ci, 0, "unfold fib_sum must emit 0 CallIndirect");
-    assert!(
-        opt_struct <= raw_struct && opt_enum <= raw_enum,
-        "Phase 1+2 SROA must not increase allocations"
-    );
-    assert_eq!(
-        opt_struct, 0,
-        "SROA should eliminate tuple StructNew in fib_sum (got {opt_struct})"
-    );
-    assert_eq!(
-        opt_enum, 0,
-        "SROA should eliminate Option EnumNew in fib_sum (got {opt_enum})"
-    );
+  let mut opt_ir = lower_program_raw(&typed);
+  optimize_pre_rc(&mut opt_ir, &OptOptions::default());
+  let opt_fib = opt_ir.functions.iter().find(|f| f.name == "fib_sum").expect("fib_sum");
+  let (_, opt_vec, opt_ci, opt_struct, opt_enum, _) = count_insts(opt_fib);
+  eprintln!(
+    "unfold fib_sum IR: raw(StructNew={raw_struct}, EnumNew={raw_enum}) -> opt(StructNew={opt_struct}, EnumNew={opt_enum}, Vec={opt_vec}, CallIndirect={opt_ci})"
+  );
+  assert_eq!(opt_vec, 0, "unfold fib_sum must allocate 0 Vecs");
+  assert_eq!(opt_ci, 0, "unfold fib_sum must emit 0 CallIndirect");
+  assert!(
+    opt_struct <= raw_struct && opt_enum <= raw_enum,
+    "Phase 1+2 SROA must not increase allocations"
+  );
+  assert_eq!(
+    opt_struct, 0,
+    "SROA should eliminate tuple StructNew in fib_sum (got {opt_struct})"
+  );
+  assert_eq!(
+    opt_enum, 0,
+    "SROA should eliminate Option EnumNew in fib_sum (got {opt_enum})"
+  );
 
-    // 3. FnEffectFlags: consumed unfold/RangeFrom sets MAY_DIVERGE; unconsumed pure recipe is pure total.
-    let flags_src = r#"
+  // 3. FnEffectFlags: consumed unfold/RangeFrom sets MAY_DIVERGE; unconsumed pure recipe is pure total.
+  let flags_src = r#"
 fn unconsumed_pure() -> i64 {
   let _s = (1..).scan(0, |acc, k| acc + k);
   let _u = unfold(0, |s| Some((s, s + 1)));
@@ -376,48 +320,36 @@ fn consumed_range_from(target: i64) -> i64 {
 
 fn main() {}
 "#;
-    let mut flags_ir = {
-        let a = parse_source("flags.gob", flags_src).expect("parse");
-        let t = check_program("flags.gob", flags_src, &a).expect("typeck");
-        lower_program_raw(&t)
-    };
-    optimize_pre_rc(&mut flags_ir, &OptOptions::default());
-    compute_fn_effect_flags(&mut flags_ir);
-    let f_uncons = flags_ir
-        .functions
-        .iter()
-        .find(|f| f.name == "unconsumed_pure")
-        .unwrap();
-    let f_unfold = flags_ir
-        .functions
-        .iter()
-        .find(|f| f.name == "consumed_unfold")
-        .unwrap();
-    let f_rf = flags_ir
-        .functions
-        .iter()
-        .find(|f| f.name == "consumed_range_from")
-        .unwrap();
-    assert!(
-        f_uncons.effects.is_pure_total(),
-        "unconsumed pure recipe must be pure total, got {:?}",
-        f_uncons.effects
-    );
-    assert!(
-        f_unfold.effects.contains(FnEffectFlags::MAY_DIVERGE),
-        "consumed unfold must set MAY_DIVERGE, got {:?}",
-        f_unfold.effects
-    );
-    assert!(
-        f_rf.effects.contains(FnEffectFlags::MAY_DIVERGE),
-        "consumed RangeFrom recipe must set MAY_DIVERGE, got {:?}",
-        f_rf.effects
-    );
+  let mut flags_ir = {
+    let a = parse_source("flags.gob", flags_src).expect("parse");
+    let t = check_program("flags.gob", flags_src, &a).expect("typeck");
+    lower_program_raw(&t)
+  };
+  optimize_pre_rc(&mut flags_ir, &OptOptions::default());
+  compute_fn_effect_flags(&mut flags_ir);
+  let f_uncons = flags_ir.functions.iter().find(|f| f.name == "unconsumed_pure").unwrap();
+  let f_unfold = flags_ir.functions.iter().find(|f| f.name == "consumed_unfold").unwrap();
+  let f_rf = flags_ir.functions.iter().find(|f| f.name == "consumed_range_from").unwrap();
+  assert!(
+    f_uncons.effects.is_pure_total(),
+    "unconsumed pure recipe must be pure total, got {:?}",
+    f_uncons.effects
+  );
+  assert!(
+    f_unfold.effects.contains(FnEffectFlags::MAY_DIVERGE),
+    "consumed unfold must set MAY_DIVERGE, got {:?}",
+    f_unfold.effects
+  );
+  assert!(
+    f_rf.effects.contains(FnEffectFlags::MAY_DIVERGE),
+    "consumed RangeFrom recipe must set MAY_DIVERGE, got {:?}",
+    f_rf.effects
+  );
 }
 
 #[test]
 fn e2e_unfold_and_recipes_parity_wasm_and_native() {
-    let src = r#"
+  let src = r#"
 use std::collections::grid;
 use std::testing::assert;
 
@@ -510,10 +442,10 @@ fn main() with(Console) {
   Console::println("parity_ok");
 }
 "#;
-    run_both_targets("unfold_parity", src, "parity_ok\n");
+  run_both_targets("unfold_parity", src, "parity_ok\n");
 
-    // Bound `grid.entries().filter(...)` strict zero-leak parity on both Wasm and Native.
-    let ge_filt_src = r#"
+  // Bound `grid.entries().filter(...)` strict zero-leak parity on both Wasm and Native.
+  let ge_filt_src = r#"
 use std::collections::grid;
 use std::testing::assert;
 
@@ -525,12 +457,12 @@ fn main() with(Console) {
   Console::println("ge_ok");
 }
 "#;
-    run_both_targets("ge_filt", ge_filt_src, "ge_ok\n");
+  run_both_targets("ge_filt", ge_filt_src, "ge_ok\n");
 }
 
 #[test]
 fn e2e_eval_order_take_before_step_and_local_return_guard() {
-    let src = r#"
+  let src = r#"
 use std::testing::assert;
 
 effect Log {
@@ -636,30 +568,24 @@ fn main() with(Console) {
   Console::println("ok");
 }
 "#;
-    // Note: 3 `handle` blocks share 1 lazily-initialized singleton effect-handler frame (live == 1,
-    // verified constant across 1 vs 3 handles); the pure `return`+`guard` section is verified strictly
-    // at `live == 0` right below.
-    let (code, wasm_out, live) = run_wasm_checked(src);
-    assert_eq!(
-        code, 0,
-        "eval_order wasm exited with {code}, stdout:\n{wasm_out}"
-    );
-    assert_eq!(
-        wasm_out,
-        "start,init,mid,step,step,|ustart,uinit,useed,|uuuuusssss|ok\n"
-    );
-    assert!(
-        live <= 1,
-        "eval_order wasm leaked {live} allocations (expected <= 1 singleton handle frame)"
-    );
-    verify_llvm_opt(src);
-    assert_eq!(
-        run_native("eval_order", src),
-        "start,init,mid,step,step,|ustart,uinit,useed,|uuuuusssss|ok\n"
-    );
+  // Note: 3 `handle` blocks share 1 lazily-initialized singleton effect-handler frame (live == 1,
+  // verified constant across 1 vs 3 handles); the pure `return`+`guard` section is verified strictly
+  // at `live == 0` right below.
+  let (code, wasm_out, live) = run_wasm_checked(src);
+  assert_eq!(code, 0, "eval_order wasm exited with {code}, stdout:\n{wasm_out}");
+  assert_eq!(wasm_out, "start,init,mid,step,step,|ustart,uinit,useed,|uuuuusssss|ok\n");
+  assert!(
+    live <= 1,
+    "eval_order wasm leaked {live} allocations (expected <= 1 singleton handle frame)"
+  );
+  verify_llvm_opt(src);
+  assert_eq!(
+    run_native("eval_order", src),
+    "start,init,mid,step,step,|ustart,uinit,useed,|uuuuusssss|ok\n"
+  );
 
-    // Strict zero-leak check for local `return` + `guard` inside `unfold` / `scan` without `handle`.
-    let ret_guard_src = r#"
+  // Strict zero-leak check for local `return` + `guard` inside `unfold` / `scan` without `handle`.
+  let ret_guard_src = r#"
 use std::testing::assert;
 
 fn main() {
@@ -684,15 +610,15 @@ fn main() {
   assert(guarded == [1, 101, 104, 109, 115]);
 }
 "#;
-    run_both_targets("ret_guard", ret_guard_src, "");
+  run_both_targets("ret_guard", ret_guard_src, "");
 }
 
 #[test]
 fn e2e_perceus_rc_stress_wasm_and_native() {
-    // Exercises heap-allocated interpolated `String` state, items, `Vec[String]` sources,
-    // `.collect()`ed `Vec[String]`s, and Tier 1 captures through `unfold`, `scan`, and unconsumed
-    // affine recipes — verifying EXACTLY 0 leaked allocations (`live == 0`).
-    let src = r#"
+  // Exercises heap-allocated interpolated `String` state, items, `Vec[String]` sources,
+  // `.collect()`ed `Vec[String]`s, and Tier 1 captures through `unfold`, `scan`, and unconsumed
+  // affine recipes — verifying EXACTLY 0 leaked allocations (`live == 0`).
+  let src = r#"
 use std::testing::assert;
 
 fn unconsumed_rc_once(i: i64) -> i64 {
@@ -750,7 +676,7 @@ fn main() with(Console) {
   Console::println("rc_ok");
 }
 "#;
-    let native_src = r#"use std::testing::assert;
+  let native_src = r#"use std::testing::assert;
 
 extern "C" {
   fn gob_get_live_allocs() -> i64;
@@ -818,130 +744,124 @@ fn main() with(Console, Ffi) {
   }
 }
 "#;
-    let (code, wasm_out, live) = run_wasm_checked(src);
-    assert_eq!(
-        code, 0,
-        "`rc_stress` wasm exited with {code}, stdout:\n{wasm_out}"
-    );
-    assert_eq!(wasm_out, "rc_ok\n", "`rc_stress` wasm stdout mismatch");
-    assert_eq!(live, 0, "`rc_stress` wasm leaked {live} allocations");
-    verify_llvm_opt(src);
-    let native_out = run_native("rc_stress", native_src);
-    assert_eq!(
-        native_out, "rc_ok\n",
-        "`rc_stress` native stdout/leak mismatch"
-    );
+  let (code, wasm_out, live) = run_wasm_checked(src);
+  assert_eq!(code, 0, "`rc_stress` wasm exited with {code}, stdout:\n{wasm_out}");
+  assert_eq!(wasm_out, "rc_ok\n", "`rc_stress` wasm stdout mismatch");
+  assert_eq!(live, 0, "`rc_stress` wasm leaked {live} allocations");
+  verify_llvm_opt(src);
+  let native_out = run_native("rc_stress", native_src);
+  assert_eq!(native_out, "rc_ok\n", "`rc_stress` native stdout/leak mismatch");
 }
 
 #[test]
 fn negative_affine_recipe_and_cartesian_diagnostics() {
-    let cases = [
-        // Double use
-        (
-            "double_use",
-            r#"fn main() {
+  let cases = [
+    // Double use
+    (
+      "double_use",
+      r#"fn main() {
         let s = (1..).scan(0, |a, k| a + k);
         let _a = s.take(3).collect();
         let _b = s.take(3).collect();
       }"#,
-        ),
-        // Branch-split `if` use
-        (
-            "branch_split_use",
-            r#"fn main() {
+    ),
+    // Branch-split `if` use
+    (
+      "branch_split_use",
+      r#"fn main() {
         let s = (1..).scan(0, |a, k| a + k);
         let _x = if true { s.take(2).sum() } else { s.take(3).sum() };
       }"#,
-        ),
-        // Aliasing `let s2 = s;`
-        (
-            "alias_let",
-            r#"fn main() {
+    ),
+    // Aliasing `let s2 = s;`
+    (
+      "alias_let",
+      r#"fn main() {
         let s = (1..).scan(0, |a, k| a + k);
         let s2 = s;
         let _ = s2.take(2).collect();
       }"#,
-        ),
-        // Use inside lambda
-        (
-            "use_in_lambda",
-            r#"fn main() {
+    ),
+    // Use inside lambda
+    (
+      "use_in_lambda",
+      r#"fn main() {
         let s = (1..).scan(0, |a, k| a + k);
         let _ = (0..1).map(|_| s.take(1).sum()).collect();
       }"#,
-        ),
-        // Returning a recipe
-        (
-            "return_recipe",
-            r#"fn mk() -> Vec[i64] {
+    ),
+    // Returning a recipe
+    (
+      "return_recipe",
+      r#"fn mk() -> Vec[i64] {
         let s = (1..).scan(0, |a, k| a + k);
         s
       }
       fn main() {}"#,
-        ),
-        // Passing recipe as regular fn argument
-        (
-            "pass_to_fn",
-            r#"fn take_vec(v: Vec[i64]) -> usize { len(v) }
+    ),
+    // Passing recipe as regular fn argument
+    (
+      "pass_to_fn",
+      r#"fn take_vec(v: Vec[i64]) -> usize { len(v) }
       fn main() {
         let s = (1..=3).scan(0, |a, k| a + k);
         let _ = take_vec(s);
       }"#,
-        ),
-        // Storing recipe in Vec / Option / tuple / struct
-        (
-            "store_in_vec",
-            r#"fn main() {
+    ),
+    // Storing recipe in Vec / Option / tuple / struct
+    (
+      "store_in_vec",
+      r#"fn main() {
         let s = (1..=3).scan(0, |a, k| a + k);
         let _v = [s];
       }"#,
-        ),
-        (
-            "store_in_option",
-            r#"fn main() {
+    ),
+    (
+      "store_in_option",
+      r#"fn main() {
         let s = (1..=3).scan(0, |a, k| a + k);
         let _o = Some(s);
       }"#,
-        ),
-        (
-            "store_in_tuple",
-            r#"fn main() {
+    ),
+    (
+      "store_in_tuple",
+      r#"fn main() {
         let s = (1..=3).scan(0, |a, k| a + k);
         let _t = (s, 1);
       }"#,
-        ),
-        (
-            "store_in_struct",
-            r#"type Box = (xs: Vec[i64]);
+    ),
+    (
+      "store_in_struct",
+      r#"type Box = (xs: Vec[i64]);
       fn main() {
         let s = (1..=3).scan(0, |a, k| a + k);
         let _b: Box = Box(xs: s);
       }"#,
-        ),
-        // `if` / `match` merging recipes
-        (
-            "if_merge",
-            r#"fn main() {
+    ),
+    // `if` / `match` merging recipes
+    (
+      "if_merge",
+      r#"fn main() {
         let _r = if true {
           (1..).scan(0, |a, k| a + k)
         } else {
           (2..).scan(0, |a, k| a + k)
         };
       }"#,
-        ),
-        (
-            "match_merge",
-            r#"fn main() {
+    ),
+    (
+      "match_merge",
+      r#"fn main() {
         let _r = match 0 {
           0 -> (1..).scan(0, |a, k| a + k),
           _ -> (2..).scan(0, |a, k| a + k),
         };
       }"#,
-        ),
-        // Crossing `handle` boundary (body)
-        (
-            "handle_body_cross",
-            r#"effect E { fn ping(); }
+    ),
+    // Crossing `handle` boundary (body)
+    (
+      "handle_body_cross",
+      r#"effect E { fn ping(); }
       fn main() {
         let s = (1..).scan(0, |a, k| a + k);
         let _ = handle {
@@ -950,11 +870,11 @@ fn negative_affine_recipe_and_cartesian_diagnostics() {
           E::ping() -> resume(0),
         };
       }"#,
-        ),
-        // Crossing `handle` boundary (handler arm)
-        (
-            "handle_arm_cross",
-            r#"effect E { fn ping() -> i64; }
+    ),
+    // Crossing `handle` boundary (handler arm)
+    (
+      "handle_arm_cross",
+      r#"effect E { fn ping() -> i64; }
       fn main() {
         let s = (1..).scan(0, |a, k| a + k);
         let _ = handle {
@@ -963,63 +883,61 @@ fn negative_affine_recipe_and_cartesian_diagnostics() {
           E::ping() -> resume(s.take(2).sum()),
         };
       }"#,
-        ),
-        // Full-scan consumers on bound Unbounded recipe
-        (
-            "unbounded_collect",
-            r#"fn main() { let s = (1..).scan(0, |a, k| a + k); let _ = s.collect(); }"#,
-        ),
-        (
-            "unbounded_fold",
-            r#"fn main() { let s = (1..).scan(0, |a, k| a + k); let _ = s.fold(0, |a, x| a + x); }"#,
-        ),
-        (
-            "unbounded_count",
-            r#"fn main() { let s = (1..).scan(0, |a, k| a + k); let _ = s.count(); }"#,
-        ),
-        (
-            "unbounded_sum",
-            r#"fn main() { let s = (1..).scan(0, |a, k| a + k); let _ = s.sum(); }"#,
-        ),
-        (
-            "unbounded_product",
-            r#"fn main() { let s = (1..).scan(0, |a, k| a + k); let _ = s.product(); }"#,
-        ),
-        (
-            "unbounded_each",
-            r#"fn main() { let s = (1..).scan(0, |a, k| a + k); s.each(|_| ()); }"#,
-        ),
-        // Non-restartable inner `cartesian`
-        (
-            "cartesian_inner_unfold",
-            r#"fn main() {
+    ),
+    // Full-scan consumers on bound Unbounded recipe
+    (
+      "unbounded_collect",
+      r#"fn main() { let s = (1..).scan(0, |a, k| a + k); let _ = s.collect(); }"#,
+    ),
+    (
+      "unbounded_fold",
+      r#"fn main() { let s = (1..).scan(0, |a, k| a + k); let _ = s.fold(0, |a, x| a + x); }"#,
+    ),
+    (
+      "unbounded_count",
+      r#"fn main() { let s = (1..).scan(0, |a, k| a + k); let _ = s.count(); }"#,
+    ),
+    (
+      "unbounded_sum",
+      r#"fn main() { let s = (1..).scan(0, |a, k| a + k); let _ = s.sum(); }"#,
+    ),
+    (
+      "unbounded_product",
+      r#"fn main() { let s = (1..).scan(0, |a, k| a + k); let _ = s.product(); }"#,
+    ),
+    (
+      "unbounded_each",
+      r#"fn main() { let s = (1..).scan(0, |a, k| a + k); s.each(|_| ()); }"#,
+    ),
+    // Non-restartable inner `cartesian`
+    (
+      "cartesian_inner_unfold",
+      r#"fn main() {
         let _ = cartesian(0..2, unfold(0, |n| if n > 2 { None } else { Some((n, n + 1)) })).collect();
       }"#,
-        ),
-        (
-            "cartesian_inner_scan",
-            r#"fn main() {
+    ),
+    (
+      "cartesian_inner_scan",
+      r#"fn main() {
         let _ = cartesian(0..2, (0..3).scan(0, |a, x| a + x)).collect();
       }"#,
-        ),
-        (
-            "cartesian_inner_bound",
-            r#"fn main() {
+    ),
+    (
+      "cartesian_inner_bound",
+      r#"fn main() {
         let s = (0..3).scan(0, |a, x| a + x);
         let _ = cartesian(0..2, s).collect();
       }"#,
-        ),
-    ];
+    ),
+  ];
 
-    for (name, src) in cases {
-        let ast = parse_source("neg.gob", src)
-            .unwrap_or_else(|e| panic!("case `{name}` failed to parse: {e:?}"));
-        let errs = check_program("neg.gob", src, &ast).expect_err(&format!(
-            "case `{name}` MUST be rejected with E0208_INVALID_OPERATION"
-        ));
-        assert!(
-            errs.iter().any(|d| d.error_code == E0208_INVALID_OPERATION),
-            "case `{name}` expected E0208_INVALID_OPERATION, got {errs:?}"
-        );
-    }
+  for (name, src) in cases {
+    let ast = parse_source("neg.gob", src).unwrap_or_else(|e| panic!("case `{name}` failed to parse: {e:?}"));
+    let errs =
+      check_program("neg.gob", src, &ast).expect_err(&format!("case `{name}` MUST be rejected with E0208_INVALID_OPERATION"));
+    assert!(
+      errs.iter().any(|d| d.error_code == E0208_INVALID_OPERATION),
+      "case `{name}` expected E0208_INVALID_OPERATION, got {errs:?}"
+    );
+  }
 }

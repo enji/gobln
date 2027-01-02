@@ -2,9 +2,9 @@ use std::fmt;
 
 use gobln::{compile_to_wasm, format_diagnostics_json};
 use gobln_syntax::diagnostic::{
-    E0103_INVALID_LITERAL, E0109_FORBIDDEN_CONSTRUCT, E0110_EMPTY_EFFECT_CLAUSE,
-    E0111_NON_CANONICAL_UNIT_PARAM, E0114_NON_CANONICAL_UNIT_RETURN, E0201_EFFECT_MISMATCH,
-    E0202_TYPE_MISMATCH, E0205_NON_EXHAUSTIVE_MATCH, E0209_INVALID_CONVERSION, E0501_TYPED_HOLE,
+  E0103_INVALID_LITERAL, E0109_FORBIDDEN_CONSTRUCT, E0110_EMPTY_EFFECT_CLAUSE, E0111_NON_CANONICAL_UNIT_PARAM,
+  E0114_NON_CANONICAL_UNIT_RETURN, E0201_EFFECT_MISMATCH, E0202_TYPE_MISMATCH, E0205_NON_EXHAUSTIVE_MATCH,
+  E0209_INVALID_CONVERSION, E0501_TYPED_HOLE,
 };
 use wasmtime::{Caller, Engine, Linker, Module, Store};
 
@@ -12,9 +12,9 @@ use wasmtime::{Caller, Engine, Linker, Module, Store};
 struct ProcExit(i32);
 
 impl fmt::Display for ProcExit {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "proc_exit({})", self.0)
-    }
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "proc_exit({})", self.0)
+  }
 }
 
 impl std::error::Error for ProcExit {}
@@ -22,63 +22,48 @@ impl std::error::Error for ProcExit {}
 /// Compiles Gobln (`.gob`) source to `.wasm`, validates with `wasmparser`, runs `_start` under
 /// `wasmtime` with a WASI Preview 1 `proc_exit` host function, and returns the exit code.
 fn compile_and_run_wasmtime(source: &str) -> i32 {
-    let wasm_bytes = compile_to_wasm("test.gob", source).unwrap_or_else(|diags| {
-        panic!(
-            "compilation failed unexpectedly:\n{}",
-            format_diagnostics_json(&diags)
-        )
-    });
+  let wasm_bytes = compile_to_wasm("test.gob", source)
+    .unwrap_or_else(|diags| panic!("compilation failed unexpectedly:\n{}", format_diagnostics_json(&diags)));
 
-    wasmparser::Validator::new()
-        .validate_all(&wasm_bytes)
-        .expect("emitted .wasm binary must pass wasmparser validation");
+  wasmparser::Validator::new()
+    .validate_all(&wasm_bytes)
+    .expect("emitted .wasm binary must pass wasmparser validation");
 
-    let engine = Engine::default();
-    let module = Module::new(&engine, &wasm_bytes).expect("wasmtime must load module");
-    let mut linker = Linker::new(&engine);
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("wasmtime must load module");
+  let mut linker = Linker::new(&engine);
 
-    linker
-        .func_wrap(
-            "wasi_snapshot_preview1",
-            "proc_exit",
-            |_caller: Caller<'_, ()>, code: i32| -> Result<(), wasmtime::Error> {
-                Err(wasmtime::Error::new(ProcExit(code)))
-            },
-        )
-        .expect("register proc_exit");
-    linker
-        .func_wrap(
-            "wasi_snapshot_preview1",
-            "fd_write",
-            |_caller: Caller<'_, ()>,
-             _fd: i32,
-             _iovs: i32,
-             _iovs_len: i32,
-             _nwritten: i32|
-             -> i32 { 0 },
-        )
-        .expect("register fd_write");
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "proc_exit",
+      |_caller: Caller<'_, ()>, code: i32| -> Result<(), wasmtime::Error> { Err(wasmtime::Error::new(ProcExit(code))) },
+    )
+    .expect("register proc_exit");
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "fd_write",
+      |_caller: Caller<'_, ()>, _fd: i32, _iovs: i32, _iovs_len: i32, _nwritten: i32| -> i32 { 0 },
+    )
+    .expect("register fd_write");
 
-    let mut store = Store::new(&engine, ());
-    let instance = linker
-        .instantiate(&mut store, &module)
-        .expect("instantiate Wasm module");
-    let start = instance
-        .get_typed_func::<(), ()>(&mut store, "_start")
-        .expect("_start export must exist");
+  let mut store = Store::new(&engine, ());
+  let instance = linker.instantiate(&mut store, &module).expect("instantiate Wasm module");
+  let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start export must exist");
 
-    match start.call(&mut store, ()) {
-        Ok(()) => 0,
-        Err(err) => match err.downcast_ref::<ProcExit>() {
-            Some(ProcExit(code)) => *code,
-            None => panic!("wasmtime execution trapped unexpectedly: {err:?}"),
-        },
-    }
+  match start.call(&mut store, ()) {
+    Ok(()) => 0,
+    Err(err) => match err.downcast_ref::<ProcExit>() {
+      Some(ProcExit(code)) => *code,
+      None => panic!("wasmtime execution trapped unexpectedly: {err:?}"),
+    },
+  }
 }
 
 #[test]
 fn e2e_shebang_use_bidirectional_tuples_convert_and_match() {
-    let src = r#"#!/usr/bin/env -S gob run
+  let src = r#"#!/usr/bin/env -S gob run
     use std::collections::map::Map;
     use std::collections::vec::{collect, fold};
     use std::sys::Sys;
@@ -125,14 +110,14 @@ fn e2e_shebang_use_bidirectional_tuples_convert_and_match() {
       }
     }
   "#;
-    // base=(3,4) -> vel=(3,4); shift((10,5),(3,4))=(13,9); raw=(13,9);
-    // Jump((13,9))=13*2+9=35; Move(1,2)=3; Quit=0; 35 + 3 + 0 + 4 = 42
-    assert_eq!(compile_and_run_wasmtime(src), 42);
+  // base=(3,4) -> vel=(3,4); shift((10,5),(3,4))=(13,9); raw=(13,9);
+  // Jump((13,9))=13*2+9=35; Move(1,2)=3; Quit=0; 35 + 3 + 0 + 4 = 42
+  assert_eq!(compile_and_run_wasmtime(src), 42);
 }
 
 #[test]
 fn e2e_defaults_option_auto_lift_arrays_and_pipeline() {
-    let src = r#"
+  let src = r#"
     use std::sys::Sys;
 
     type OptSpec = (short: Option[char] = None, weight: i64 = 10);
@@ -170,13 +155,13 @@ fn e2e_defaults_option_auto_lift_arrays_and_pipeline() {
       }
     }
   "#;
-    // lifted=5; 5.add(6) = 11.double() = 22.add(3) = 25.add(10) = 35.add(7) = 42
-    assert_eq!(compile_and_run_wasmtime(src), 42);
+  // lifted=5; 5.add(6) = 11.double() = 22.add(3) = 25.add(10) = 35.add(7) = 42
+  assert_eq!(compile_and_run_wasmtime(src), 42);
 }
 
 #[test]
 fn e2e_widen_and_narrow_primitives() {
-    let src = r#"
+  let src = r#"
     use std::sys::Sys;
 
     fn narrow_i32_or(x: i64, fallback: i32) -> i32 {
@@ -204,13 +189,13 @@ fn e2e_widen_and_narrow_primitives() {
       Sys::exit(narrow_i32_or(res, 1i32))
     }
   "#;
-    // w1=15, w2=12.5 -> ok_f64=12, ok_i32=20, oob_i32=7, oob_f64=0 -> 15+20+7+12+0-12 = 42
-    assert_eq!(compile_and_run_wasmtime(src), 42);
+  // w1=15, w2=12.5 -> ok_f64=12, ok_i32=20, oob_i32=7, oob_f64=0 -> 15+20+7+12+0-12 = 42
+  assert_eq!(compile_and_run_wasmtime(src), 42);
 }
 
 #[test]
 fn e2e_zero_payload_enum_and_ranges() {
-    let src = r#"
+  let src = r#"
     use std::sys::Sys;
 
     enum Direction derive(Eq, Show, Discriminant) {
@@ -242,12 +227,12 @@ fn e2e_zero_payload_enum_and_ranges() {
       }
     }
   "#;
-    assert_eq!(compile_and_run_wasmtime(src), 42);
+  assert_eq!(compile_and_run_wasmtime(src), 42);
 }
 
 #[test]
 fn e2e_recursive_enum_and_f32_f64() {
-    let src = r#"
+  let src = r#"
     use std::sys::Sys;
 
     enum List {
@@ -274,56 +259,43 @@ fn e2e_recursive_enum_and_f32_f64() {
       }
     }
   "#;
-    assert_eq!(compile_and_run_wasmtime(src), 42);
+  assert_eq!(compile_and_run_wasmtime(src), 42);
 }
 
 #[test]
 fn e2e_json_diagnostics_for_gobln_spec() {
-    let forbidden_cases = [
-        (
-            "enum Color { Red } fn f() -> i64 { Color::Red as i64 }",
-            E0209_INVALID_CONVERSION,
-        ),
-        (
-            "fn f() -> i64 { Option.Some(1) }",
-            E0109_FORBIDDEN_CONSTRUCT,
-        ),
-        ("use std::collections::vec.*;", E0109_FORBIDDEN_CONSTRUCT),
-        ("fn f() -> i64 { range(0, 10) }", E0109_FORBIDDEN_CONSTRUCT),
-        (
-            "type P = (x: i64, y: i64); fn f() -> P { P { x: 1, y: 2 } }",
-            E0109_FORBIDDEN_CONSTRUCT,
-        ),
-        (
-            "fn f() -> i64 { let _p = (x: 1, y: 2); 0 }",
-            E0109_FORBIDDEN_CONSTRUCT,
-        ),
-        ("enum E { Bad { x: i64 } }", E0109_FORBIDDEN_CONSTRUCT),
-        ("fn f() -> i64 with() { 1 }", E0110_EMPTY_EFFECT_CLAUSE),
-        (
-            "fn f() -> i64 with { Console } { 1 }",
-            E0109_FORBIDDEN_CONSTRUCT,
-        ),
-        (
-            "fn f() -> i64 { while true { 1 } }",
-            E0109_FORBIDDEN_CONSTRUCT,
-        ),
-        ("fn f() -> i64 { break }", E0109_FORBIDDEN_CONSTRUCT),
-        ("fn f(_: ()) -> i64 { 1 }", E0111_NON_CANONICAL_UNIT_PARAM),
-        ("fn f() -> () { }", E0114_NON_CANONICAL_UNIT_RETURN),
-        ("fn f() -> f64 { 0. }", E0103_INVALID_LITERAL),
-        ("fn f() -> f64 { .5 }", E0103_INVALID_LITERAL),
-    ];
-    for (src, code) in forbidden_cases {
-        let errs =
-            compile_to_wasm("bad.gob", src).expect_err(&format!("expected error for `{src}`"));
-        let json = format_diagnostics_json(&errs);
-        let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
-        assert_eq!(parsed[0]["error_code"], code, "failed on `{src}`");
-    }
+  let forbidden_cases = [
+    (
+      "enum Color { Red } fn f() -> i64 { Color::Red as i64 }",
+      E0209_INVALID_CONVERSION,
+    ),
+    ("fn f() -> i64 { Option.Some(1) }", E0109_FORBIDDEN_CONSTRUCT),
+    ("use std::collections::vec.*;", E0109_FORBIDDEN_CONSTRUCT),
+    ("fn f() -> i64 { range(0, 10) }", E0109_FORBIDDEN_CONSTRUCT),
+    (
+      "type P = (x: i64, y: i64); fn f() -> P { P { x: 1, y: 2 } }",
+      E0109_FORBIDDEN_CONSTRUCT,
+    ),
+    ("fn f() -> i64 { let _p = (x: 1, y: 2); 0 }", E0109_FORBIDDEN_CONSTRUCT),
+    ("enum E { Bad { x: i64 } }", E0109_FORBIDDEN_CONSTRUCT),
+    ("fn f() -> i64 with() { 1 }", E0110_EMPTY_EFFECT_CLAUSE),
+    ("fn f() -> i64 with { Console } { 1 }", E0109_FORBIDDEN_CONSTRUCT),
+    ("fn f() -> i64 { while true { 1 } }", E0109_FORBIDDEN_CONSTRUCT),
+    ("fn f() -> i64 { break }", E0109_FORBIDDEN_CONSTRUCT),
+    ("fn f(_: ()) -> i64 { 1 }", E0111_NON_CANONICAL_UNIT_PARAM),
+    ("fn f() -> () { }", E0114_NON_CANONICAL_UNIT_RETURN),
+    ("fn f() -> f64 { 0. }", E0103_INVALID_LITERAL),
+    ("fn f() -> f64 { .5 }", E0103_INVALID_LITERAL),
+  ];
+  for (src, code) in forbidden_cases {
+    let errs = compile_to_wasm("bad.gob", src).expect_err(&format!("expected error for `{src}`"));
+    let json = format_diagnostics_json(&errs);
+    let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+    assert_eq!(parsed[0]["error_code"], code, "failed on `{src}`");
+  }
 
-    // Nominal separation
-    let src_nominal = r#"
+  // Nominal separation
+  let src_nominal = r#"
     type Point = (x: i64, y: i64);
     type Velocity = (dx: i64, dy: i64);
     fn take_v(v: Velocity) -> i64 { v.dx }
@@ -332,11 +304,11 @@ fn e2e_json_diagnostics_for_gobln_spec() {
       take_v(p)
     }
   "#;
-    let err_nom = compile_to_wasm("nom.gob", src_nominal).unwrap_err();
-    assert_eq!(err_nom[0].error_code, E0202_TYPE_MISMATCH);
+  let err_nom = compile_to_wasm("nom.gob", src_nominal).unwrap_err();
+  assert_eq!(err_nom[0].error_code, E0202_TYPE_MISMATCH);
 
-    // Invalid retag
-    let src_bad_conv = r#"
+  // Invalid retag
+  let src_bad_conv = r#"
     type A = (x: i64, y: i64);
     type B = (x: i32, y: i64);
     fn check_conv() -> i64 {
@@ -345,34 +317,34 @@ fn e2e_json_diagnostics_for_gobln_spec() {
       b.y
     }
   "#;
-    let err_conv = compile_to_wasm("conv.gob", src_bad_conv).unwrap_err();
-    assert_eq!(err_conv[0].error_code, E0209_INVALID_CONVERSION);
+  let err_conv = compile_to_wasm("conv.gob", src_bad_conv).unwrap_err();
+  assert_eq!(err_conv[0].error_code, E0209_INVALID_CONVERSION);
 
-    // Non-exhaustive Option match
-    let src_opt = r#"
+  // Non-exhaustive Option match
+  let src_opt = r#"
     fn f(x: i64) -> i32 {
       match narrow[i32](x) {
         Option::Some(v) -> v,
       }
     }
   "#;
-    let err_opt = compile_to_wasm("opt.gob", src_opt).unwrap_err();
-    assert_eq!(err_opt[0].error_code, E0205_NON_EXHAUSTIVE_MATCH);
-    assert!(err_opt[0].hint.as_deref().unwrap().contains("Option::None"));
+  let err_opt = compile_to_wasm("opt.gob", src_opt).unwrap_err();
+  assert_eq!(err_opt[0].error_code, E0205_NON_EXHAUSTIVE_MATCH);
+  assert!(err_opt[0].hint.as_deref().unwrap().contains("Option::None"));
 
-    // Typed hole
-    let src_hole = r#"
+  // Typed hole
+  let src_hole = r#"
     fn compute(a: i64, b: bool) -> i64 {
       ?todo
     }
   "#;
-    let errs_hole = compile_to_wasm("hole.gob", src_hole).unwrap_err();
-    assert_eq!(errs_hole[0].error_code, E0501_TYPED_HOLE);
-    assert_eq!(errs_hole[0].expected.as_deref(), Some("i64"));
-    assert!(errs_hole[0].hint.as_deref().unwrap().contains("a: i64"));
+  let errs_hole = compile_to_wasm("hole.gob", src_hole).unwrap_err();
+  assert_eq!(errs_hole[0].error_code, E0501_TYPED_HOLE);
+  assert_eq!(errs_hole[0].expected.as_deref(), Some("i64"));
+  assert!(errs_hole[0].hint.as_deref().unwrap().contains("a: i64"));
 
-    // Effect mismatch
-    let src_eff = r#"
+  // Effect mismatch
+  let src_eff = r#"
     fn load_user(id: u64) -> u64 with(Database, Failed[i32]) {
       id
     }
@@ -380,14 +352,8 @@ fn e2e_json_diagnostics_for_gobln_spec() {
       load_user(id)
     }
   "#;
-    let err_eff = compile_to_wasm("eff.gob", src_eff).unwrap_err();
-    assert_eq!(err_eff[0].error_code, E0201_EFFECT_MISMATCH);
-    assert_eq!(
-        err_eff[0].ast_path,
-        "module/fn:pure_fn/block/call:load_user"
-    );
-    assert_eq!(
-        err_eff[0].actual.as_deref(),
-        Some("with(Database, Failed[i32])")
-    );
+  let err_eff = compile_to_wasm("eff.gob", src_eff).unwrap_err();
+  assert_eq!(err_eff[0].error_code, E0201_EFFECT_MISMATCH);
+  assert_eq!(err_eff[0].ast_path, "module/fn:pure_fn/block/call:load_user");
+  assert_eq!(err_eff[0].actual.as_deref(), Some("with(Database, Failed[i32])"));
 }

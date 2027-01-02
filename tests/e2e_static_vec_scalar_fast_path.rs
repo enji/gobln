@@ -14,312 +14,282 @@ static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn gob_binary() -> &'static PathBuf {
-    GOB_BIN.get_or_init(|| {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let rt_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-runtime"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("failed to build gobln-runtime");
-        assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
+  GOB_BIN.get_or_init(|| {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let rt_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-runtime"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("failed to build gobln-runtime");
+    assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
 
-        let cli_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("failed to build gob binary");
-        assert!(cli_status.success(), "cargo build --bin gob failed");
+    let cli_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("failed to build gob binary");
+    assert!(cli_status.success(), "cargo build --bin gob failed");
 
-        manifest_dir.join("target").join("debug").join("gob")
-    })
+    manifest_dir.join("target").join("debug").join("gob")
+  })
 }
 
 fn fresh_temp_dir(name: &str) -> PathBuf {
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "gobln_vec_spec_{name}_{}_{seq}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+  let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+  let dir = std::env::temp_dir().join(format!("gobln_vec_spec_{name}_{}_{seq}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).expect("create temp dir");
+  dir
 }
 
 #[derive(Debug)]
 struct ProcExit(i32);
 
 impl fmt::Display for ProcExit {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "proc_exit({})", self.0)
-    }
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "proc_exit({})", self.0)
+  }
 }
 
 impl std::error::Error for ProcExit {}
 
 struct RunStats {
-    exit_code: i32,
-    live_allocs: i32,
+  exit_code: i32,
+  live_allocs: i32,
 }
 
 fn run_wasm_telemetry(source: &str) -> RunStats {
-    let ast = parse_source("vec_spec_telem.gob", source).expect("parse ok");
-    let typed = check_program("vec_spec_telem.gob", source, &ast).expect("typecheck ok");
-    let ir = lower_program(&typed);
-    let wasm = emit_wasm(&ir);
-    let engine = Engine::default();
-    let module = Module::new(&engine, &wasm).expect("compile wasm");
-    let mut linker = Linker::new(&engine);
-    linker
-        .func_wrap(
-            "wasi_snapshot_preview1",
-            "proc_exit",
-            |_c: Caller<'_, ()>, code: i32| -> Result<(), wasmtime::Error> {
-                Err(wasmtime::Error::new(ProcExit(code)))
-            },
-        )
-        .expect("proc_exit");
-    linker
-        .func_wrap(
-            "wasi_snapshot_preview1",
-            "fd_write",
-            |mut caller: Caller<'_, ()>,
-             _fd: i32,
-             iovs: i32,
-             iovs_len: i32,
-             nwritten_ptr: i32|
-             -> Result<i32, wasmtime::Error> {
-                let mem = caller.get_export("memory").unwrap().into_memory().unwrap();
-                let data = mem.data(&caller);
-                let mut total = 0u32;
-                for i in 0..iovs_len {
-                    let base = (iovs + i * 8) as usize;
-                    let len = u32::from_le_bytes(data[base + 4..base + 8].try_into().unwrap());
-                    total += len;
-                }
-                mem.data_mut(&mut caller)[nwritten_ptr as usize..nwritten_ptr as usize + 4]
-                    .copy_from_slice(&total.to_le_bytes());
-                Ok(0)
-            },
-        )
-        .expect("fd_write");
-
-    let mut store = Store::new(&engine, ());
-    let instance = linker.instantiate(&mut store, &module).expect("instantiate");
-    let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start");
-    let exit_code = match start.call(&mut store, ()) {
-        Ok(()) => 0,
-        Err(err) => {
-            if let Some(pe) = err.downcast_ref::<ProcExit>() {
-                pe.0
-            } else {
-                panic!("wasm trapped unexpectedly: {err}");
-            }
+  let ast = parse_source("vec_spec_telem.gob", source).expect("parse ok");
+  let typed = check_program("vec_spec_telem.gob", source, &ast).expect("typecheck ok");
+  let ir = lower_program(&typed);
+  let wasm = emit_wasm(&ir);
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm).expect("compile wasm");
+  let mut linker = Linker::new(&engine);
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "proc_exit",
+      |_c: Caller<'_, ()>, code: i32| -> Result<(), wasmtime::Error> { Err(wasmtime::Error::new(ProcExit(code))) },
+    )
+    .expect("proc_exit");
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "fd_write",
+      |mut caller: Caller<'_, ()>, _fd: i32, iovs: i32, iovs_len: i32, nwritten_ptr: i32| -> Result<i32, wasmtime::Error> {
+        let mem = caller.get_export("memory").unwrap().into_memory().unwrap();
+        let data = mem.data(&caller);
+        let mut total = 0u32;
+        for i in 0..iovs_len {
+          let base = (iovs + i * 8) as usize;
+          let len = u32::from_le_bytes(data[base + 4..base + 8].try_into().unwrap());
+          total += len;
         }
-    };
-    let live_allocs = instance
-        .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
-        .expect("__gob_live_allocs")
-        .call(&mut store, ())
-        .expect("call __gob_live_allocs");
-    RunStats {
-        exit_code,
-        live_allocs,
+        mem.data_mut(&mut caller)[nwritten_ptr as usize..nwritten_ptr as usize + 4].copy_from_slice(&total.to_le_bytes());
+        Ok(0)
+      },
+    )
+    .expect("fd_write");
+
+  let mut store = Store::new(&engine, ());
+  let instance = linker.instantiate(&mut store, &module).expect("instantiate");
+  let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start");
+  let exit_code = match start.call(&mut store, ()) {
+    Ok(()) => 0,
+    Err(err) => {
+      if let Some(pe) = err.downcast_ref::<ProcExit>() {
+        pe.0
+      } else {
+        panic!("wasm trapped unexpectedly: {err}");
+      }
     }
+  };
+  let live_allocs = instance
+    .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
+    .expect("__gob_live_allocs")
+    .call(&mut store, ())
+    .expect("call __gob_live_allocs");
+  RunStats { exit_code, live_allocs }
 }
 
 fn run_both_targets(name: &str, src: &str, expected_stdout: &str) {
-    let bin = gob_binary();
-    let dir = fresh_temp_dir(name);
-    let file = dir.join(format!("{name}.gob"));
-    fs::write(&file, src).expect("write source");
+  let bin = gob_binary();
+  let dir = fresh_temp_dir(name);
+  let file = dir.join(format!("{name}.gob"));
+  fs::write(&file, src).expect("write source");
 
-    for target in ["wasi", "native"] {
-        let out = Command::new(bin)
-            .args(["exec", "--no-cache", "--target", target])
-            .arg(&file)
-            .output()
-            .unwrap_or_else(|e| panic!("run {target} failed: {e}"));
-        assert!(
-            out.status.success(),
-            "[{name} / {target}] failed:\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout),
-            expected_stdout,
-            "[{name} / {target}] stdout mismatch"
-        );
-    }
-    let _ = fs::remove_dir_all(&dir);
+  for target in ["wasi", "native"] {
+    let out = Command::new(bin)
+      .args(["exec", "--no-cache", "--target", target])
+      .arg(&file)
+      .output()
+      .unwrap_or_else(|e| panic!("run {target} failed: {e}"));
+    assert!(
+      out.status.success(),
+      "[{name} / {target}] failed:\nstdout:\n{}\nstderr:\n{}",
+      String::from_utf8_lossy(&out.stdout),
+      String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+      String::from_utf8_lossy(&out.stdout),
+      expected_stdout,
+      "[{name} / {target}] stdout mismatch"
+    );
+  }
+  let _ = fs::remove_dir_all(&dir);
 }
 
 fn assert_traps_on_both_targets(name: &str, src: &str) {
-    let bin = gob_binary();
-    let dir = fresh_temp_dir(name);
-    let file = dir.join(format!("{name}.gob"));
-    fs::write(&file, src).expect("write source");
+  let bin = gob_binary();
+  let dir = fresh_temp_dir(name);
+  let file = dir.join(format!("{name}.gob"));
+  fs::write(&file, src).expect("write source");
 
-    for target in ["wasi", "native"] {
-        let out = Command::new(bin)
-            .args(["exec", "--no-cache", "--target", target])
-            .arg(&file)
-            .output()
-            .unwrap_or_else(|e| panic!("run {target} failed: {e}"));
-        assert!(
-            !out.status.success(),
-            "[{name} / {target}] expected trap, but exited 0"
-        );
-    }
-    let _ = fs::remove_dir_all(&dir);
+  for target in ["wasi", "native"] {
+    let out = Command::new(bin)
+      .args(["exec", "--no-cache", "--target", target])
+      .arg(&file)
+      .output()
+      .unwrap_or_else(|e| panic!("run {target} failed: {e}"));
+    assert!(!out.status.success(), "[{name} / {target}] expected trap, but exited 0");
+  }
+  let _ = fs::remove_dir_all(&dir);
 }
 
 fn emit_llvm_text(name: &str, src: &str) -> String {
-    let ast = parse_source(name, src).expect("parse ok");
-    let typed = check_program(name, src, &ast).expect("typecheck ok");
-    let mut ir = lower_program(&typed);
-    // Keep standalone test entry functions (without `fn main()`) live under `internal fastcc`.
-    if let Some(f) = ir.functions.iter().find(|f| f.name == "update") {
-        ir.exports.push((f.name.clone(), f.id));
-    }
-    let raw = gobln_llvm::emit_llvm_ir(&ir, gobln_llvm::EmitMode::Executable);
-    gobln_llvm::optimize_llvm_ir(&raw, gobln_llvm::OptLevel::O2).expect("opt ok")
+  let ast = parse_source(name, src).expect("parse ok");
+  let typed = check_program(name, src, &ast).expect("typecheck ok");
+  let mut ir = lower_program(&typed);
+  // Keep standalone test entry functions (without `fn main()`) live under `internal fastcc`.
+  if let Some(f) = ir.functions.iter().find(|f| f.name == "update") {
+    ir.exports.push((f.name.clone(), f.id));
+  }
+  let raw = gobln_llvm::emit_llvm_ir(&ir, gobln_llvm::EmitMode::Executable);
+  gobln_llvm::optimize_llvm_ir(&raw, gobln_llvm::OptLevel::O2).expect("opt ok")
 }
 
 #[test]
 fn llvm_ir_specializes_scalar_vec_and_preserves_rc_and_pod_paths() {
-    // 1. Positive: `sieve.gob` post-opt LLVM IR has packed `i8` GEP + `store i8 0` (`align 1`),
-    //    `load i8` + `zext`, zero metadata switch, zero `icmp eq ..., 8`, zero `mul` element offset.
-    let sieve_src = fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("bench")
-            .join("gob")
-            .join("sieve.gob"),
-    )
+  // 1. Positive: `sieve.gob` post-opt LLVM IR has packed `i8` GEP + `store i8 0` (`align 1`),
+  //    `load i8` + `zext`, zero metadata switch, zero `icmp eq ..., 8`, zero `mul` element offset.
+  let sieve_src = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench").join("gob").join("sieve.gob"))
     .expect("read sieve.gob");
-    let sieve_ll = emit_llvm_text("sieve.gob", &sieve_src);
-    assert!(
-        !sieve_ll.contains("ashr i64"),
-        "sieve.ll must not contain runtime meta >> 32 switch"
-    );
-    assert!(
-        !sieve_ll.contains("icmp eq i64 %t") || !sieve_ll.contains(", 8\n"),
-        "sieve.ll must not contain runtime es == 8 branch"
-    );
-    assert!(
-        sieve_ll.contains("getelementptr i8, ptr"),
-        "sieve.ll must use byte GEP for packed Vec[u8]"
-    );
-    assert!(
-        !sieve_ll.contains("getelementptr [4 x i8], ptr"),
-        "sieve.ll must not use 4-byte element GEP for packed Vec[u8]"
-    );
-    assert!(
-        sieve_ll.contains("store i8 0, ptr") && sieve_ll.contains("align 1"),
-        "sieve.ll must emit direct store i8 0 align 1"
-    );
-    assert!(
-        sieve_ll.contains("load i8, ptr") && !sieve_ll.contains("and i64 %t"),
-        "sieve.ll must read packed u8 via load i8 without redundant & 255 mask"
-    );
+  let sieve_ll = emit_llvm_text("sieve.gob", &sieve_src);
+  assert!(
+    !sieve_ll.contains("ashr i64"),
+    "sieve.ll must not contain runtime meta >> 32 switch"
+  );
+  assert!(
+    !sieve_ll.contains("icmp eq i64 %t") || !sieve_ll.contains(", 8\n"),
+    "sieve.ll must not contain runtime es == 8 branch"
+  );
+  assert!(
+    sieve_ll.contains("getelementptr i8, ptr"),
+    "sieve.ll must use byte GEP for packed Vec[u8]"
+  );
+  assert!(
+    !sieve_ll.contains("getelementptr [4 x i8], ptr"),
+    "sieve.ll must not use 4-byte element GEP for packed Vec[u8]"
+  );
+  assert!(
+    sieve_ll.contains("store i8 0, ptr") && sieve_ll.contains("align 1"),
+    "sieve.ll must emit direct store i8 0 align 1"
+  );
+  assert!(
+    sieve_ll.contains("load i8, ptr") && !sieve_ll.contains("and i64 %t"),
+    "sieve.ll must read packed u8 via load i8 without redundant & 255 mask"
+  );
 
-    // Non-u8 narrow scalars stay at 4 B (`store i32`).
-    for (name, ty) in [("u16", "u16"), ("i32", "i32"), ("bool", "bool")] {
-        let ll = emit_llvm_text(
-            &format!("vec_{name}.gob"),
-            &format!("fn update(xs: Vec[{ty}], i: usize, v: {ty}) -> Vec[{ty}] {{ xs.set(i, v) }}"),
-        );
-        assert!(
-            ll.contains("store i32"),
-            "Vec[{ty}]::set must remain 4-byte store i32"
-        );
-    }
+  // Non-u8 narrow scalars stay at 4 B (`store i32`).
+  for (name, ty) in [("u16", "u16"), ("i32", "i32"), ("bool", "bool")] {
+    let ll = emit_llvm_text(
+      &format!("vec_{name}.gob"),
+      &format!("fn update(xs: Vec[{ty}], i: usize, v: {ty}) -> Vec[{ty}] {{ xs.set(i, v) }}"),
+    );
+    assert!(ll.contains("store i32"), "Vec[{ty}]::set must remain 4-byte store i32");
+  }
 
-    // 2. Negative soundness: `Vec[String]`, `Vec[Vec[i64]]`, and `Vec[PodStruct]` keep full RC/POD paths.
-    let str_ll = emit_llvm_text(
-        "vec_str.gob",
-        r#"
+  // 2. Negative soundness: `Vec[String]`, `Vec[Vec[i64]]`, and `Vec[PodStruct]` keep full RC/POD paths.
+  let str_ll = emit_llvm_text(
+    "vec_str.gob",
+    r#"
 fn update(xs: Vec[String], i: usize, v: String) -> Vec[String] {
   xs.set(i, v)
 }
 "#,
-    );
-    assert!(
-        str_ll.contains("ashr i64") && str_ll.contains("switch i64"),
-        "Vec[String]::set must retain runtime metadata RC-drop switch"
-    );
+  );
+  assert!(
+    str_ll.contains("ashr i64") && str_ll.contains("switch i64"),
+    "Vec[String]::set must retain runtime metadata RC-drop switch"
+  );
 
-    let nested_ll = emit_llvm_text(
-        "vec_nested.gob",
-        r#"
+  let nested_ll = emit_llvm_text(
+    "vec_nested.gob",
+    r#"
 fn update(xs: Vec[Vec[i64]], i: usize, v: Vec[i64]) -> Vec[Vec[i64]] {
   xs.set(i, v)
 }
 "#,
-    );
-    assert!(
-        nested_ll.contains("ashr i64") && nested_ll.contains("switch i64"),
-        "Vec[Vec[i64]]::set must retain runtime metadata RC-drop switch"
-    );
+  );
+  assert!(
+    nested_ll.contains("ashr i64") && nested_ll.contains("switch i64"),
+    "Vec[Vec[i64]]::set must retain runtime metadata RC-drop switch"
+  );
 
-    let pod_ll = emit_llvm_text(
-        "vec_pod.gob",
-        r#"
+  let pod_ll = emit_llvm_text(
+    "vec_pod.gob",
+    r#"
 type Point = (x: f64, y: f64);
 fn update(xs: Vec[Point], i: usize, p: Point) -> Vec[Point] {
   xs.set(i, p)
 }
 "#,
-    );
-    assert!(
-        pod_ll.contains("call ptr @gob_vec_set_bytes("),
-        "Vec[Point]::set must retain gob_vec_set_bytes path"
-    );
+  );
+  assert!(
+    pod_ll.contains("call ptr @gob_vec_set_bytes("),
+    "Vec[Point]::set must retain gob_vec_set_bytes path"
+  );
 }
 
 #[test]
 fn wasm_emits_inline_scalar_vec_set_with_single_bounds_check_and_keeps_rc_slow() {
-    // Check `sieve.wasm` via `wasm-tools print` when available; always validate via Wasmtime compile.
-    let sieve_src = fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("bench")
-            .join("gob")
-            .join("sieve.gob"),
-    )
+  // Check `sieve.wasm` via `wasm-tools print` when available; always validate via Wasmtime compile.
+  let sieve_src = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench").join("gob").join("sieve.gob"))
     .expect("read sieve.gob");
-    let ast = parse_source("sieve.gob", &sieve_src).expect("parse ok");
-    let typed = check_program("sieve.gob", &sieve_src, &ast).expect("typecheck ok");
-    let ir = lower_program(&typed);
-    let wasm = emit_wasm(&ir);
-    let engine = Engine::default();
-    let _ = Module::new(&engine, &wasm).expect("valid sieve wasm");
+  let ast = parse_source("sieve.gob", &sieve_src).expect("parse ok");
+  let typed = check_program("sieve.gob", &sieve_src, &ast).expect("typecheck ok");
+  let ir = lower_program(&typed);
+  let wasm = emit_wasm(&ir);
+  let engine = Engine::default();
+  let _ = Module::new(&engine, &wasm).expect("valid sieve wasm");
 
-    if let Ok(out) = Command::new("wasm-tools")
-        .args(["print", "-"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .and_then(|mut child| {
-            use std::io::Write;
-            child.stdin.take().unwrap().write_all(&wasm)?;
-            child.wait_with_output()
-        })
-        && out.status.success()
-    {
-        let wat = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            wat.contains("i32.store8") && wat.contains("i32.load8_u"),
-            "sieve.wat must inline packed i32.store8 and i32.load8_u"
-        );
-        // Fast path branches on `rc == 1` (`i32.const 1 / i32.eq / if (result i32)`).
-        assert!(
-            wat.contains("if (result i32)"),
-            "sieve.wat must merge fast/slow VecSet pointers via if (result i32)"
-        );
-    }
+  if let Ok(out) = Command::new("wasm-tools")
+    .args(["print", "-"])
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped())
+    .spawn()
+    .and_then(|mut child| {
+      use std::io::Write;
+      child.stdin.take().unwrap().write_all(&wasm)?;
+      child.wait_with_output()
+    })
+    && out.status.success()
+  {
+    let wat = String::from_utf8_lossy(&out.stdout);
+    assert!(
+      wat.contains("i32.store8") && wat.contains("i32.load8_u"),
+      "sieve.wat must inline packed i32.store8 and i32.load8_u"
+    );
+    // Fast path branches on `rc == 1` (`i32.const 1 / i32.eq / if (result i32)`).
+    assert!(
+      wat.contains("if (result i32)"),
+      "sieve.wat must merge fast/slow VecSet pointers via if (result i32)"
+    );
+  }
 
-    // Negative check: `Vec[String]::set` must NOT inline a non-RC store (must still call `$__rt_vec_set64` unconditionally).
-    let str_src = r#"
+  // Negative check: `Vec[String]::set` must NOT inline a non-RC store (must still call `$__rt_vec_set64` unconditionally).
+  let str_src = r#"
 fn update(xs: Vec[String], i: usize, v: String) -> Vec[String] {
   xs.set(i, v)
 }
@@ -328,16 +298,16 @@ fn main() {
   let _ = update(xs, 0usize, "c");
 }
 "#;
-    let ast = parse_source("vec_str.gob", str_src).expect("parse ok");
-    let typed = check_program("vec_str.gob", str_src, &ast).expect("typecheck ok");
-    let ir = lower_program(&typed);
-    let str_wasm = emit_wasm(&ir);
-    let _ = Module::new(&engine, &str_wasm).expect("valid vec_str wasm");
+  let ast = parse_source("vec_str.gob", str_src).expect("parse ok");
+  let typed = check_program("vec_str.gob", str_src, &ast).expect("typecheck ok");
+  let ir = lower_program(&typed);
+  let str_wasm = emit_wasm(&ir);
+  let _ = Module::new(&engine, &str_wasm).expect("valid vec_str wasm");
 }
 
 #[test]
 fn e2e_static_scalar_vec_and_slice_parity_cow_and_boundaries() {
-    let src = r#"
+  let src = r#"
 use std::collections::vec;
 use std::testing::{assert, assert_eq};
 
@@ -413,61 +383,58 @@ fn main() with(Console) {
   Console::println("vec-spec-ok");
 }
 "#;
-    run_both_targets("scalar_parity", src, "vec-spec-ok\n");
+  run_both_targets("scalar_parity", src, "vec-spec-ok\n");
 }
 
 #[test]
 fn e2e_static_vec_and_slice_oob_traps() {
-    // Note: Pre-existing Native `gob_vec_set64` is a no-op on OOB and Native `VecGetRaw` is unchecked;
-    // Core Wasm traps on OOB for `VecSet`, `VecGetRaw`, and `SliceGetRaw`.
-    // Both Native and Wasm trap on `SliceGetRaw` OOB.
-    let bin = gob_binary();
-    for (name, src) in [
-        (
-            "vec_set_oob",
-            r#"
+  // Note: Pre-existing Native `gob_vec_set64` is a no-op on OOB and Native `VecGetRaw` is unchecked;
+  // Core Wasm traps on OOB for `VecSet`, `VecGetRaw`, and `SliceGetRaw`.
+  // Both Native and Wasm trap on `SliceGetRaw` OOB.
+  let bin = gob_binary();
+  for (name, src) in [
+    (
+      "vec_set_oob",
+      r#"
 fn main() {
   let xs: Vec[i32] = [1i32, 2i32];
   let _ = xs.set(2usize, 9i32);
 }
 "#,
-        ),
-        (
-            "vec_set_empty",
-            r#"
+    ),
+    (
+      "vec_set_empty",
+      r#"
 fn main() {
   let xs: Vec[u8] = [];
   let _ = xs.set(0usize, 1u8);
 }
 "#,
-        ),
-        (
-            "vec_get_oob",
-            r#"
+    ),
+    (
+      "vec_get_oob",
+      r#"
 fn main() with(Console) {
   let xs: Vec[i64] = [1i64];
   Console::println("{xs[1usize]}");
 }
 "#,
-        ),
-    ] {
-        let dir = fresh_temp_dir(name);
-        let file = dir.join(format!("{name}.gob"));
-        fs::write(&file, src).expect("write source");
-        let out = Command::new(bin)
-            .args(["exec", "--no-cache", "--target", "wasi"])
-            .arg(&file)
-            .output()
-            .expect("run wasi failed");
-        assert!(
-            !out.status.success(),
-            "[{name} / wasi] expected trap, but exited 0"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-    assert_traps_on_both_targets(
-        "slice_get_oob",
-        r#"
+    ),
+  ] {
+    let dir = fresh_temp_dir(name);
+    let file = dir.join(format!("{name}.gob"));
+    fs::write(&file, src).expect("write source");
+    let out = Command::new(bin)
+      .args(["exec", "--no-cache", "--target", "wasi"])
+      .arg(&file)
+      .output()
+      .expect("run wasi failed");
+    assert!(!out.status.success(), "[{name} / wasi] expected trap, but exited 0");
+    let _ = fs::remove_dir_all(&dir);
+  }
+  assert_traps_on_both_targets(
+    "slice_get_oob",
+    r#"
 use std::collections::vec;
 fn main() with(Console) {
   let xs: Vec[i64] = [1i64, 2i64, 3i64];
@@ -475,13 +442,13 @@ fn main() with(Console) {
   Console::println("{s[2usize]}");
 }
 "#,
-    );
+  );
 }
 
 #[test]
 fn wasm_telemetry_rc_elements_and_scaled_sieve_zero_leaks() {
-    // 1. Overwriting live RC elements under both rc == 1 and rc > 1 must free cleanly.
-    let rc_src = r#"
+  // 1. Overwriting live RC elements under both rc == 1 and rc > 1 must free cleanly.
+  let rc_src = r#"
 use std::testing::assert_eq;
 
 fn main() {
@@ -513,12 +480,12 @@ fn main() {
   assert_eq(vv_uniq[1usize][0usize], 30);
 }
 "#;
-    let rc_stats = run_wasm_telemetry(rc_src);
-    assert_eq!(rc_stats.exit_code, 0);
-    assert_eq!(rc_stats.live_allocs, 0, "RC Vec overwrite leaked allocations");
+  let rc_stats = run_wasm_telemetry(rc_src);
+  assert_eq!(rc_stats.exit_code, 0);
+  assert_eq!(rc_stats.live_allocs, 0, "RC Vec overwrite leaked allocations");
 
-    // 2. Scaled-down sieve must end with live_allocs == 0.
-    let sieve_src = r#"
+  // 2. Scaled-down sieve must end with live_allocs == 0.
+  let sieve_src = r#"
 use std::testing::assert_eq;
 
 fn mark_multiples(flags: Vec[u8], p: usize, limit: usize) -> Vec[u8] {
@@ -547,7 +514,7 @@ fn main() {
   assert_eq(count, 303usize);
 }
 "#;
-    let s_stats = run_wasm_telemetry(sieve_src);
-    assert_eq!(s_stats.exit_code, 0);
-    assert_eq!(s_stats.live_allocs, 0, "scaled sieve leaked allocations");
+  let s_stats = run_wasm_telemetry(sieve_src);
+  assert_eq!(s_stats.exit_code, 0);
+  assert_eq!(s_stats.live_allocs, 0, "scaled sieve leaked allocations");
 }

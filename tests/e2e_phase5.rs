@@ -11,52 +11,51 @@ static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn gob_binary() -> &'static PathBuf {
-    GOB_BIN.get_or_init(|| {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let rt_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-runtime"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("failed to build gobln-runtime");
-        assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
+  GOB_BIN.get_or_init(|| {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let rt_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-runtime"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("failed to build gobln-runtime");
+    assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
 
-        let cli_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("failed to build gob binary");
-        assert!(cli_status.success(), "cargo build --bin gob failed");
+    let cli_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("failed to build gob binary");
+    assert!(cli_status.success(), "cargo build --bin gob failed");
 
-        manifest_dir.join("target").join("debug").join("gob")
-    })
+    manifest_dir.join("target").join("debug").join("gob")
+  })
 }
 
 fn fresh_temp_dir(name: &str) -> PathBuf {
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir =
-        std::env::temp_dir().join(format!("gobln_phase5_{name}_{}_{seq}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+  let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+  let dir = std::env::temp_dir().join(format!("gobln_phase5_{name}_{}_{seq}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).expect("create temp dir");
+  dir
 }
 
 fn list_bin_files(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    rd.flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("bin"))
-        .collect()
+  let Ok(rd) = fs::read_dir(dir) else {
+    return Vec::new();
+  };
+  rd.flatten()
+    .map(|e| e.path())
+    .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("bin"))
+    .collect()
 }
 
 #[test]
 fn e2e_phase5_native_build_run_cache_test_and_dce() {
-    let dir = fresh_temp_dir("build_run_test_dce");
-    let toml = "[build]\ntarget = \"native\"\n";
-    fs::write(dir.join("gob.toml"), toml).unwrap();
+  let dir = fresh_temp_dir("build_run_test_dce");
+  let toml = "[build]\ntarget = \"native\"\n";
+  fs::write(dir.join("gob.toml"), toml).unwrap();
 
-    let src = r#"
+  let src = r#"
 use std::io::Console;
 use std::sys::Sys;
 use std::collections::vec::{collect, fold};
@@ -106,100 +105,85 @@ test "pair derived eq and show" {
   assert("{a}" == "Pair(a: 1, b: 2)");
 }
 "#;
-    let src_path = dir.join("app.gob");
-    fs::write(&src_path, src).unwrap();
+  let src_path = dir.join("app.gob");
+  fs::write(&src_path, src).unwrap();
 
-    // 1. Verify Reachability DCE in Typed IR + LLVM IR: `test` functions and `unused_dead_helper` must be pruned.
-    let (ir, opt_ll) =
-        compile_to_llvm_ir("app.gob", src, OptLevel::O2).expect("LLVM compile should succeed");
-    assert!(
-        ir.functions
-            .iter()
-            .all(|f| f.name != "unused_dead_helper" && !f.name.starts_with("__gob_test_")),
-        "DCE must eliminate dead helper and test blocks in native Typed IR"
-    );
-    assert!(
-        !opt_ll.contains("unused_dead_helper") && !opt_ll.contains("__gob_test_"),
-        "dead helper and test blocks must not appear in native LLVM IR"
-    );
+  // 1. Verify Reachability DCE in Typed IR + LLVM IR: `test` functions and `unused_dead_helper` must be pruned.
+  let (ir, opt_ll) = compile_to_llvm_ir("app.gob", src, OptLevel::O2).expect("LLVM compile should succeed");
+  assert!(
+    ir.functions.iter().all(|f| f.name != "unused_dead_helper" && !f.name.starts_with("__gob_test_")),
+    "DCE must eliminate dead helper and test blocks in native Typed IR"
+  );
+  assert!(
+    !opt_ll.contains("unused_dead_helper") && !opt_ll.contains("__gob_test_"),
+    "dead helper and test blocks must not appear in native LLVM IR"
+  );
 
-    // 2. `gob build` picks up `target = "native"` from `gob.toml` automatically.
-    let bin_path = dir.join("app_native");
-    let build_out = Command::new(gob_binary())
-        .args([
-            "build",
-            src_path.to_str().unwrap(),
-            "-o",
-            bin_path.to_str().unwrap(),
-        ])
-        .output()
-        .expect("invoke gob build");
-    assert!(
-        build_out.status.success(),
-        "gob build --target native failed:\n{}",
-        String::from_utf8_lossy(&build_out.stderr)
-    );
-    assert!(bin_path.is_file(), "native executable must be emitted");
+  // 2. `gob build` picks up `target = "native"` from `gob.toml` automatically.
+  let bin_path = dir.join("app_native");
+  let build_out = Command::new(gob_binary())
+    .args(["build", src_path.to_str().unwrap(), "-o", bin_path.to_str().unwrap()])
+    .output()
+    .expect("invoke gob build");
+  assert!(
+    build_out.status.success(),
+    "gob build --target native failed:\n{}",
+    String::from_utf8_lossy(&build_out.stderr)
+  );
+  assert!(bin_path.is_file(), "native executable must be emitted");
 
-    let exec_out = Command::new(&bin_path)
-        .output()
-        .expect("execute native binary");
-    assert_eq!(exec_out.status.code(), Some(42));
-    assert_eq!(
-        String::from_utf8_lossy(&exec_out.stdout).trim(),
-        "pair=Pair(a: 10, b: 32), res=42"
-    );
+  let exec_out = Command::new(&bin_path).output().expect("execute native binary");
+  assert_eq!(exec_out.status.code(), Some(42));
+  assert_eq!(
+    String::from_utf8_lossy(&exec_out.stdout).trim(),
+    "pair=Pair(a: 10, b: 32), res=42"
+  );
 
-    // 3. `gob run` uses source-hash binary cache in `.gob-cache`.
-    let cache_dir = dir.join(".gob-cache");
-    assert!(list_bin_files(&cache_dir).is_empty());
+  // 3. `gob run` uses source-hash binary cache in `.gob-cache`.
+  let cache_dir = dir.join(".gob-cache");
+  assert!(list_bin_files(&cache_dir).is_empty());
 
-    let run1 = Command::new(gob_binary())
-        .args(["exec", src_path.to_str().unwrap()])
-        .output()
-        .expect("invoke gob run 1");
-    assert_eq!(run1.status.code(), Some(42));
-    let cached_bins = list_bin_files(&cache_dir);
-    assert_eq!(
-        cached_bins.len(),
-        1,
-        "expected 1 cached native binary in .gob-cache"
-    );
-    let mtime1 = fs::metadata(&cached_bins[0]).unwrap().modified().unwrap();
+  let run1 = Command::new(gob_binary())
+    .args(["exec", src_path.to_str().unwrap()])
+    .output()
+    .expect("invoke gob run 1");
+  assert_eq!(run1.status.code(), Some(42));
+  let cached_bins = list_bin_files(&cache_dir);
+  assert_eq!(cached_bins.len(), 1, "expected 1 cached native binary in .gob-cache");
+  let mtime1 = fs::metadata(&cached_bins[0]).unwrap().modified().unwrap();
 
-    let run2 = Command::new(gob_binary())
-        .args(["exec", src_path.to_str().unwrap()])
-        .output()
-        .expect("invoke gob run 2 (cached)");
-    assert_eq!(run2.status.code(), Some(42));
-    let mtime2 = fs::metadata(&cached_bins[0]).unwrap().modified().unwrap();
-    assert_eq!(
-        mtime1, mtime2,
-        "second `gob run` must hit native binary cache without rebuilding"
-    );
+  let run2 = Command::new(gob_binary())
+    .args(["exec", src_path.to_str().unwrap()])
+    .output()
+    .expect("invoke gob run 2 (cached)");
+  assert_eq!(run2.status.code(), Some(42));
+  let mtime2 = fs::metadata(&cached_bins[0]).unwrap().modified().unwrap();
+  assert_eq!(
+    mtime1, mtime2,
+    "second `gob run` must hit native binary cache without rebuilding"
+  );
 
-    // 4. `gob test --error-format=json` executes tests natively via `gob.toml` `target = "native"`.
-    let test_out = Command::new(gob_binary())
-        .args(["test", src_path.to_str().unwrap(), "--error-format=json"])
-        .output()
-        .expect("invoke gob test");
-    assert!(
-        test_out.status.success(),
-        "gob test native failed:\n{}",
-        String::from_utf8_lossy(&test_out.stderr)
-    );
-    let report: serde_json::Value =
-        serde_json::from_slice(&test_out.stdout).expect("gob test JSON output must be valid JSON");
-    assert_eq!(report["target"], "native");
-    assert_eq!(report["passed"], 2);
-    assert_eq!(report["failed"], 0);
+  // 4. `gob test --error-format=json` executes tests natively via `gob.toml` `target = "native"`.
+  let test_out = Command::new(gob_binary())
+    .args(["test", src_path.to_str().unwrap(), "--error-format=json"])
+    .output()
+    .expect("invoke gob test");
+  assert!(
+    test_out.status.success(),
+    "gob test native failed:\n{}",
+    String::from_utf8_lossy(&test_out.stderr)
+  );
+  let report: serde_json::Value = serde_json::from_slice(&test_out.stdout).expect("gob test JSON output must be valid JSON");
+  assert_eq!(report["target"], "native");
+  assert_eq!(report["passed"], 2);
+  assert_eq!(report["failed"], 0);
 
-    let _ = fs::remove_dir_all(&dir);
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn e2e_phase5_native_fbip_rc_and_borrow_inference() {
-    let src = r#"
+  let src = r#"
 use std::collections::vec::Vec;
 use std::collections::bitset::BitSet;
 use std::collections::deque::Deque;
@@ -279,104 +263,90 @@ fn main() with(Ffi) {
 }
 "#;
 
-    // 1. Inspect Borrow Inference in Typed IR & LLVM IR attributes (`readonly`, `noalias`).
-    // Disable pre-RC inlining so small helper functions remain distinct for signature inspection
-    // (the native binary execution step below still runs the full default optimized pipeline).
-    let (ir, raw_ll) = {
-        let ast = gobln::parse_source("borrow.gob", src).expect("parse");
-        let typed = gobln::check_program("borrow.gob", src, &ast).expect("typeck");
-        let mut ir = gobln_ir::lower_program_raw(&typed);
-        gobln_ir::optimize_pre_rc(
-            &mut ir,
-            &gobln_ir::OptOptions {
-                inline: false,
-                ..gobln_ir::OptOptions::default()
-            },
-        );
-        gobln_ir::infer_borrows(&mut ir);
-        gobln_ir::insert_reference_counting(&mut ir);
-        gobln_ir::eliminate_dead_code(&mut ir, false);
-        let raw = gobln::emit_llvm_ir(&ir, gobln::EmitMode::Executable);
-        (ir, raw)
-    };
-
-    let rp_fn = ir
-        .functions
-        .iter()
-        .find(|f| f.name == "read_point")
-        .expect("read_point in IR");
-    assert_eq!(
-        rp_fn.params[0].2,
-        Ownership::Borrowed,
-        "read-only Point parameter must be inferred as Borrowed"
+  // 1. Inspect Borrow Inference in Typed IR & LLVM IR attributes (`readonly`, `noalias`).
+  // Disable pre-RC inlining so small helper functions remain distinct for signature inspection
+  // (the native binary execution step below still runs the full default optimized pipeline).
+  let (ir, raw_ll) = {
+    let ast = gobln::parse_source("borrow.gob", src).expect("parse");
+    let typed = gobln::check_program("borrow.gob", src, &ast).expect("typeck");
+    let mut ir = gobln_ir::lower_program_raw(&typed);
+    gobln_ir::optimize_pre_rc(
+      &mut ir,
+      &gobln_ir::OptOptions {
+        inline: false,
+        ..gobln_ir::OptOptions::default()
+      },
     );
-    let sv_fn = ir
-        .functions
-        .iter()
-        .find(|f| f.name == "sum_vec_borrowed")
-        .expect("sum_vec_borrowed in IR");
-    assert_eq!(
-        sv_fn.params[0].2,
-        Ownership::Borrowed,
-        "read-only Vec parameter must be inferred as Borrowed"
-    );
+    gobln_ir::infer_borrows(&mut ir);
+    gobln_ir::insert_reference_counting(&mut ir);
+    gobln_ir::eliminate_dead_code(&mut ir, false);
+    let raw = gobln::emit_llvm_ir(&ir, gobln::EmitMode::Executable);
+    (ir, raw)
+  };
 
-    // Callee with borrowed param must emit ZERO RcDec on that parameter.
-    let sv_param_local = sv_fn.params[0].0;
-    let callee_rc_ops: Vec<_> = sv_fn
+  let rp_fn = ir.functions.iter().find(|f| f.name == "read_point").expect("read_point in IR");
+  assert_eq!(
+    rp_fn.params[0].2,
+    Ownership::Borrowed,
+    "read-only Point parameter must be inferred as Borrowed"
+  );
+  let sv_fn = ir.functions.iter().find(|f| f.name == "sum_vec_borrowed").expect("sum_vec_borrowed in IR");
+  assert_eq!(
+    sv_fn.params[0].2,
+    Ownership::Borrowed,
+    "read-only Vec parameter must be inferred as Borrowed"
+  );
+
+  // Callee with borrowed param must emit ZERO RcDec on that parameter.
+  let sv_param_local = sv_fn.params[0].0;
+  let callee_rc_ops: Vec<_> = sv_fn
     .blocks
     .iter()
     .flat_map(|b| b.insts.iter())
     .filter(|inst| matches!(inst, IrInst::RcInc { ptr, .. } | IrInst::RcDec { ptr, .. } if *ptr == sv_param_local))
     .collect();
-    assert!(
-        callee_rc_ops.is_empty(),
-        "Borrowed parameter must have zero RcInc/RcDec in callee, found: {callee_rc_ops:?}"
-    );
+  assert!(
+    callee_rc_ops.is_empty(),
+    "Borrowed parameter must have zero RcInc/RcDec in callee, found: {callee_rc_ops:?}"
+  );
 
-    // LLVM IR must carry `noalias` on `@gob_alloc` and `readonly` on borrowed parameters.
-    assert!(raw_ll.contains("declare noalias ptr @gob_alloc(i64)"));
-    assert!(
-        raw_ll.contains("_read_point(ptr readonly %p0)"),
-        "expected `readonly` attribute on borrowed `read_point` param:\n{raw_ll}"
-    );
-    assert!(
-        raw_ll.contains("_sum_vec_borrowed(ptr readonly %p0)"),
-        "expected `readonly` attribute on borrowed `sum_vec_borrowed` param"
-    );
+  // LLVM IR must carry `noalias` on `@gob_alloc` and `readonly` on borrowed parameters.
+  assert!(raw_ll.contains("declare noalias ptr @gob_alloc(i64)"));
+  assert!(
+    raw_ll.contains("_read_point(ptr readonly %p0)"),
+    "expected `readonly` attribute on borrowed `read_point` param:\n{raw_ll}"
+  );
+  assert!(
+    raw_ll.contains("_sum_vec_borrowed(ptr readonly %p0)"),
+    "expected `readonly` attribute on borrowed `sum_vec_borrowed` param"
+  );
 
-    // 2. Run natively and confirm exact result + zero leaked allocations (`after == before`).
-    let dir = fresh_temp_dir("fbip_borrow");
-    let src_path = dir.join("borrow.gob");
-    fs::write(&src_path, src).unwrap();
-    let run_out = Command::new(gob_binary())
-        .args([
-            "exec",
-            "--target",
-            "native",
-            "--no-cache",
-            src_path.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run borrow.gob natively");
-    assert_eq!(
-        run_out.status.code(),
-        Some(0),
-        "native FBIP RC leak/result check failed:\nstderr: {}",
-        String::from_utf8_lossy(&run_out.stderr)
-    );
+  // 2. Run natively and confirm exact result + zero leaked allocations (`after == before`).
+  let dir = fresh_temp_dir("fbip_borrow");
+  let src_path = dir.join("borrow.gob");
+  fs::write(&src_path, src).unwrap();
+  let run_out = Command::new(gob_binary())
+    .args(["exec", "--target", "native", "--no-cache", src_path.to_str().unwrap()])
+    .output()
+    .expect("run borrow.gob natively");
+  assert_eq!(
+    run_out.status.code(),
+    Some(0),
+    "native FBIP RC leak/result check failed:\nstderr: {}",
+    String::from_utf8_lossy(&run_out.stderr)
+  );
 
-    let _ = fs::remove_dir_all(&dir);
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn e2e_phase5_native_io_and_multithreaded_async() {
-    let dir = fresh_temp_dir("native_io_async");
-    let tmp_file = dir.join("hello.txt");
-    let tmp_file_str = tmp_file.to_str().unwrap().replace('\\', "/");
+  let dir = fresh_temp_dir("native_io_async");
+  let tmp_file = dir.join("hello.txt");
+  let tmp_file_str = tmp_file.to_str().unwrap().replace('\\', "/");
 
-    let src = format!(
-        r#"
+  let src = format!(
+    r#"
 use std::io::{{Console, Fs, Clock}};
 use std::shell::{{Shell, CmdOutput}};
 use std::sys::Sys;
@@ -494,58 +464,46 @@ fn main() with(Console, Fs, Clock, Shell, Sys, Async) {{
   }}
 }}
 "#
-    );
+  );
 
-    let src_path = dir.join("io_async.gob");
-    fs::write(&src_path, src).unwrap();
-    let out = Command::new(gob_binary())
-        .args([
-            "exec",
-            "--target",
-            "native",
-            "--no-cache",
-            src_path.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run native io/async");
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "native IO / multi-threaded Async failed!\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+  let src_path = dir.join("io_async.gob");
+  fs::write(&src_path, src).unwrap();
+  let out = Command::new(gob_binary())
+    .args(["exec", "--target", "native", "--no-cache", src_path.to_str().unwrap()])
+    .output()
+    .expect("run native io/async");
+  assert_eq!(
+    out.status.code(),
+    Some(0),
+    "native IO / multi-threaded Async failed!\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
 
-    // Verify `main() with(Failed[String])` prints error to stderr and exits with code 1 natively.
-    let fail_main_path = dir.join("fail_main.gob");
-    fs::write(
-        &fail_main_path,
-        "fn main() with(Failed[String]) {\n  Failed::raise(\"native-fatal-boom\")\n}\n",
-    )
-    .unwrap();
-    let fail_out = Command::new(gob_binary())
-        .args([
-            "exec",
-            "--target",
-            "native",
-            "--no-cache",
-            fail_main_path.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run failing main natively");
-    assert_eq!(
-        fail_out.status.code(),
-        Some(1),
-        "unhandled Failed in main must exit 1 natively"
-    );
-    assert!(
-        String::from_utf8_lossy(&fail_out.stderr).contains("native-fatal-boom"),
-        "stderr must contain Failed error message natively, got: {}",
-        String::from_utf8_lossy(&fail_out.stderr)
-    );
+  // Verify `main() with(Failed[String])` prints error to stderr and exits with code 1 natively.
+  let fail_main_path = dir.join("fail_main.gob");
+  fs::write(
+    &fail_main_path,
+    "fn main() with(Failed[String]) {\n  Failed::raise(\"native-fatal-boom\")\n}\n",
+  )
+  .unwrap();
+  let fail_out = Command::new(gob_binary())
+    .args(["exec", "--target", "native", "--no-cache", fail_main_path.to_str().unwrap()])
+    .output()
+    .expect("run failing main natively");
+  assert_eq!(
+    fail_out.status.code(),
+    Some(1),
+    "unhandled Failed in main must exit 1 natively"
+  );
+  assert!(
+    String::from_utf8_lossy(&fail_out.stderr).contains("native-fatal-boom"),
+    "stderr must contain Failed error message natively, got: {}",
+    String::from_utf8_lossy(&fail_out.stderr)
+  );
 
-    // Also verify contract violation traps cleanly on native.
-    let trap_src = r#"
+  // Also verify contract violation traps cleanly on native.
+  let trap_src = r#"
 fn pos(x: i64) -> i64
   requires x > 0
 {
@@ -555,73 +513,56 @@ fn main() {
   let _ = pos(0);
 }
 "#;
-    let trap_path = dir.join("trap.gob");
-    fs::write(&trap_path, trap_src).unwrap();
-    let trap_out = Command::new(gob_binary())
-        .args([
-            "exec",
-            "--target",
-            "native",
-            "--no-cache",
-            trap_path.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run contract trap natively");
-    assert!(
-        !trap_out.status.success(),
-        "contract violation must trap natively"
-    );
-    let trap_err = String::from_utf8_lossy(&trap_out.stderr);
-    assert!(
-        trap_err.contains("contract violation"),
-        "expected contract violation message on stderr, got: {trap_err}"
-    );
+  let trap_path = dir.join("trap.gob");
+  fs::write(&trap_path, trap_src).unwrap();
+  let trap_out = Command::new(gob_binary())
+    .args(["exec", "--target", "native", "--no-cache", trap_path.to_str().unwrap()])
+    .output()
+    .expect("run contract trap natively");
+  assert!(!trap_out.status.success(), "contract violation must trap natively");
+  let trap_err = String::from_utf8_lossy(&trap_out.stderr);
+  assert!(
+    trap_err.contains("contract violation"),
+    "expected contract violation message on stderr, got: {trap_err}"
+  );
 
-    let _ = fs::remove_dir_all(&dir);
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn e2e_phase5_c_abi_ffi_and_gob_toml_linking() {
-    let dir = fresh_temp_dir("c_ffi_linking");
-    let native_dir = dir.join("native");
-    let libs_dir = dir.join("libs");
-    fs::create_dir_all(&native_dir).unwrap();
-    fs::create_dir_all(&libs_dir).unwrap();
+  let dir = fresh_temp_dir("c_ffi_linking");
+  let native_dir = dir.join("native");
+  let libs_dir = dir.join("libs");
+  fs::create_dir_all(&native_dir).unwrap();
+  fs::create_dir_all(&libs_dir).unwrap();
 
-    // 1. Build a real static archive `libs/libgobext.a` to test `[ffi] search_paths` & `links`.
-    let ext_c = libs_dir.join("ext.c");
-    fs::write(
-        &ext_c,
-        "#include <stdint.h>\nint64_t ext_triple(int64_t x) { return x * 3; }\n",
-    )
-    .unwrap();
-    let ext_o = libs_dir.join("ext.o");
-    let ext_a = libs_dir.join("libgobext.a");
-    assert!(
-        Command::new("clang")
-            .args(["-c", "-O2", "-fPIC"])
-            .arg(&ext_c)
-            .arg("-o")
-            .arg(&ext_o)
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert!(
-        Command::new("ar")
-            .args(["rcs"])
-            .arg(&ext_a)
-            .arg(&ext_o)
-            .status()
-            .unwrap()
-            .success()
-    );
+  // 1. Build a real static archive `libs/libgobext.a` to test `[ffi] search_paths` & `links`.
+  let ext_c = libs_dir.join("ext.c");
+  fs::write(
+    &ext_c,
+    "#include <stdint.h>\nint64_t ext_triple(int64_t x) { return x * 3; }\n",
+  )
+  .unwrap();
+  let ext_o = libs_dir.join("ext.o");
+  let ext_a = libs_dir.join("libgobext.a");
+  assert!(
+    Command::new("clang")
+      .args(["-c", "-O2", "-fPIC"])
+      .arg(&ext_c)
+      .arg("-o")
+      .arg(&ext_o)
+      .status()
+      .unwrap()
+      .success()
+  );
+  assert!(Command::new("ar").args(["rcs"]).arg(&ext_a).arg(&ext_o).status().unwrap().success());
 
-    // 2. Write a real C source `native/clib.c` compiled automatically via `[ffi] c_sources`.
-    let clib_c = native_dir.join("clib.c");
-    fs::write(
-        &clib_c,
-        r#"
+  // 2. Write a real C source `native/clib.c` compiled automatically via `[ffi] c_sources`.
+  let clib_c = native_dir.join("clib.c");
+  fs::write(
+    &clib_c,
+    r#"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -684,13 +625,13 @@ int64_t c_freed_count(void) {
   return g_freed_count;
 }
 "#,
-    )
-    .unwrap();
+  )
+  .unwrap();
 
-    // 3. Configure `gob.toml` with `[build]` + `[ffi]`.
-    fs::write(
-        dir.join("gob.toml"),
-        r#"
+  // 3. Configure `gob.toml` with `[build]` + `[ffi]`.
+  fs::write(
+    dir.join("gob.toml"),
+    r#"
 [build]
 target = "native"
 
@@ -699,11 +640,11 @@ c_sources = ["native/clib.c"]
 search_paths = ["libs"]
 links = ["gobext"]
 "#,
-    )
-    .unwrap();
+  )
+  .unwrap();
 
-    // 4. Write Gobln program exercising all C ABI FFI features.
-    let gob_src = r#"
+  // 4. Write Gobln program exercising all C ABI FFI features.
+  let gob_src = r#"
 use std::ffi::Ffi;
 use std::sys::Sys;
 use std::collections::vec::Vec;
@@ -782,27 +723,27 @@ fn main() with(Ffi, Sys) {
 }
 "#;
 
-    let src_path = dir.join("ffi_app.gob");
-    fs::write(&src_path, gob_src).unwrap();
+  let src_path = dir.join("ffi_app.gob");
+  fs::write(&src_path, gob_src).unwrap();
 
-    let out = Command::new(gob_binary())
-        .args(["exec", "--no-cache", src_path.to_str().unwrap()])
-        .output()
-        .expect("run ffi_app.gob via gob.toml");
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "C ABI FFI test failed!\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+  let out = Command::new(gob_binary())
+    .args(["exec", "--no-cache", src_path.to_str().unwrap()])
+    .output()
+    .expect("run ffi_app.gob via gob.toml");
+  assert_eq!(
+    out.status.code(),
+    Some(0),
+    "C ABI FFI test failed!\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
 
-    let _ = fs::remove_dir_all(&dir);
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn e2e_phase5_llvm_sroa_unboxing_and_fused_pipeline() {
-    let src = r#"
+  let src = r#"
 use std::collections::array::Array;
 use std::sys::Sys;
 use std::collections::vec::{collect, fold};
@@ -838,51 +779,41 @@ fn main() with(Sys) {
 }
 "#;
 
-    let (_ir, opt_ll) =
-        compile_to_llvm_ir("sroa.gob", src, OptLevel::O2).expect("compile_to_llvm_ir");
+  let (_ir, opt_ll) = compile_to_llvm_ir("sroa.gob", src, OptLevel::O2).expect("compile_to_llvm_ir");
 
-    // Under LLVM O2 + SROA stack promotion, `non_escaping_sroa` (or inlined into `main`)
-    // must eliminate all `@gob_alloc` heap allocations for non-escaping Vec2/Array/Option!
-    if let Some(idx) = opt_ll.find("_non_escaping_sroa(") {
-        let start = opt_ll[..idx].rfind("define ").unwrap_or(idx);
-        let end = opt_ll[start..]
-            .find("\n}")
-            .map(|i| start + i)
-            .unwrap_or(opt_ll.len());
-        let fn_body = &opt_ll[start..end];
-        assert!(
-            !fn_body.contains("@gob_alloc"),
-            "SROA must eliminate heap `@gob_alloc` for non-escaping struct/array/Option:\n{fn_body}"
-        );
-    }
-
-    let dir = fresh_temp_dir("sroa_fused");
-    let src_path = dir.join("sroa.gob");
-    fs::write(&src_path, src).unwrap();
-    let out = Command::new(gob_binary())
-        .args([
-            "exec",
-            "--target",
-            "native",
-            "--no-cache",
-            src_path.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run sroa.gob natively");
-    assert_eq!(
-        out.status.code(),
-        Some(43),
-        "expected exit code 43 from SROA + fused pipeline, stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
+  // Under LLVM O2 + SROA stack promotion, `non_escaping_sroa` (or inlined into `main`)
+  // must eliminate all `@gob_alloc` heap allocations for non-escaping Vec2/Array/Option!
+  if let Some(idx) = opt_ll.find("_non_escaping_sroa(") {
+    let start = opt_ll[..idx].rfind("define ").unwrap_or(idx);
+    let end = opt_ll[start..].find("\n}").map(|i| start + i).unwrap_or(opt_ll.len());
+    let fn_body = &opt_ll[start..end];
+    assert!(
+      !fn_body.contains("@gob_alloc"),
+      "SROA must eliminate heap `@gob_alloc` for non-escaping struct/array/Option:\n{fn_body}"
     );
+  }
 
-    let _ = fs::remove_dir_all(&dir);
+  let dir = fresh_temp_dir("sroa_fused");
+  let src_path = dir.join("sroa.gob");
+  fs::write(&src_path, src).unwrap();
+  let out = Command::new(gob_binary())
+    .args(["exec", "--target", "native", "--no-cache", src_path.to_str().unwrap()])
+    .output()
+    .expect("run sroa.gob natively");
+  assert_eq!(
+    out.status.code(),
+    Some(43),
+    "expected exit code 43 from SROA + fused pipeline, stderr:\n{}",
+    String::from_utf8_lossy(&out.stderr)
+  );
+
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn e2e_phase5_implicit_prelude_wasi_and_native() {
-    // ZERO `use` statements! Exercises every single Standard Prelude item on both `--target wasi` and `--target native`.
-    let src = r#"
+  // ZERO `use` statements! Exercises every single Standard Prelude item on both `--target wasi` and `--target native`.
+  let src = r#"
 type BoxedNum = (v: i64) derive(Eq, Ord, Hash, Show);
 
 fn add_generic[T: Numeric](a: T, b: T) -> T {
@@ -952,94 +883,74 @@ fn main() with(Console, Diverge, Failed[Error]) {
 }
 "#;
 
-    let dir = fresh_temp_dir("prelude");
-    let src_path = dir.join("prelude.gob");
-    fs::write(&src_path, src).unwrap();
+  let dir = fresh_temp_dir("prelude");
+  let src_path = dir.join("prelude.gob");
+  fs::write(&src_path, src).unwrap();
 
-    for target in ["wasi", "native"] {
-        let mut child = Command::new(gob_binary())
-            .args([
-                "exec",
-                "--target",
-                target,
-                "--no-cache",
-                src_path.to_str().unwrap(),
-            ])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("spawn gob run");
-        {
-            use std::io::Write as _;
-            let stdin = child.stdin.as_mut().expect("piped stdin");
-            stdin.write_all(b"hello-prelude\n").expect("write stdin");
-        }
-        let out = child.wait_with_output().expect("wait gob run");
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "prelude program failed on --target {target}!\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout).trim(),
-            "echo:hello-prelude|mv=30|sum=12|scan=4|fu=6|conv=4|ev=30|set=2|ok=10",
-            "unexpected output on --target {target}"
-        );
+  for target in ["wasi", "native"] {
+    let mut child = Command::new(gob_binary())
+      .args(["exec", "--target", target, "--no-cache", src_path.to_str().unwrap()])
+      .stdin(std::process::Stdio::piped())
+      .stdout(std::process::Stdio::piped())
+      .stderr(std::process::Stdio::piped())
+      .spawn()
+      .expect("spawn gob run");
+    {
+      use std::io::Write as _;
+      let stdin = child.stdin.as_mut().expect("piped stdin");
+      stdin.write_all(b"hello-prelude\n").expect("write stdin");
     }
-
-    // Verify Prelude `println` works with `with(Console)`, requires `Console` effect, and `read_line` stays qualified
-    let prelude_println_ok = "fn main() with(Console) { println(\"ok\") }";
-    let ast_ok = gobln::parse_source("ok_print.gob", prelude_println_ok).expect("parse");
-    gobln::check_program("ok_print.gob", prelude_println_ok, &ast_ok)
-        .expect("prelude println with(Console) must succeed");
-
-    let pure_println = "fn main() { println(\"nope\") }";
-    let ast_pure = gobln::parse_source("pure_print.gob", pure_println).expect("parse");
-    let errs_pure = gobln::check_program("pure_print.gob", pure_println, &ast_pure)
-        .expect_err("pure println must fail");
-    assert!(
-        errs_pure
-            .iter()
-            .any(|e| e.error_code == "E0201_EFFECT_MISMATCH")
+    let out = child.wait_with_output().expect("wait gob run");
+    assert_eq!(
+      out.status.code(),
+      Some(0),
+      "prelude program failed on --target {target}!\nstdout: {}\nstderr: {}",
+      String::from_utf8_lossy(&out.stdout),
+      String::from_utf8_lossy(&out.stderr)
     );
-
-    let unqualified_read_line = "fn main() with(Console) { let _ = read_line(); }";
-    let ast = gobln::parse_source("bad_read_line.gob", unqualified_read_line).expect("parse");
-    let errs = gobln::check_program("bad_read_line.gob", unqualified_read_line, &ast)
-        .expect_err("unqualified read_line must fail");
-    assert!(
-        errs.iter()
-            .any(|e| e.error_code == "E0203_UNDEFINED_SYMBOL")
+    assert_eq!(
+      String::from_utf8_lossy(&out.stdout).trim(),
+      "echo:hello-prelude|mv=30|sum=12|scan=4|fu=6|conv=4|ev=30|set=2|ok=10",
+      "unexpected output on --target {target}"
     );
+  }
 
-    // Verify `event_loop` without `with(Diverge)` is rejected!
-    let bad_ev = "fn main() { let _ = event_loop(0, |s| Stop(s)); }";
-    let ast2 = gobln::parse_source("bad_ev.gob", bad_ev).expect("parse");
-    let errs2 = gobln::check_program("bad_ev.gob", bad_ev, &ast2)
-        .expect_err("event_loop without Diverge must fail");
-    assert!(
-        errs2
-            .iter()
-            .any(|e| e.error_code == "E0201_EFFECT_MISMATCH")
-    );
+  // Verify Prelude `println` works with `with(Console)`, requires `Console` effect, and `read_line` stays qualified
+  let prelude_println_ok = "fn main() with(Console) { println(\"ok\") }";
+  let ast_ok = gobln::parse_source("ok_print.gob", prelude_println_ok).expect("parse");
+  gobln::check_program("ok_print.gob", prelude_println_ok, &ast_ok).expect("prelude println with(Console) must succeed");
 
-    let _ = fs::remove_dir_all(&dir);
+  let pure_println = "fn main() { println(\"nope\") }";
+  let ast_pure = gobln::parse_source("pure_print.gob", pure_println).expect("parse");
+  let errs_pure = gobln::check_program("pure_print.gob", pure_println, &ast_pure).expect_err("pure println must fail");
+  assert!(errs_pure.iter().any(|e| e.error_code == "E0201_EFFECT_MISMATCH"));
+
+  let unqualified_read_line = "fn main() with(Console) { let _ = read_line(); }";
+  let ast = gobln::parse_source("bad_read_line.gob", unqualified_read_line).expect("parse");
+  let errs =
+    gobln::check_program("bad_read_line.gob", unqualified_read_line, &ast).expect_err("unqualified read_line must fail");
+  assert!(errs.iter().any(|e| e.error_code == "E0203_UNDEFINED_SYMBOL"));
+
+  // Verify `event_loop` without `with(Diverge)` is rejected!
+  let bad_ev = "fn main() { let _ = event_loop(0, |s| Stop(s)); }";
+  let ast2 = gobln::parse_source("bad_ev.gob", bad_ev).expect("parse");
+  let errs2 = gobln::check_program("bad_ev.gob", bad_ev, &ast2).expect_err("event_loop without Diverge must fail");
+  assert!(errs2.iter().any(|e| e.error_code == "E0201_EFFECT_MISMATCH"));
+
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn e2e_fs_api_and_effect_composition_wasi_and_native() {
-    let root = fresh_temp_dir("fs_and_effects");
+  let root = fresh_temp_dir("fs_and_effects");
 
-    for target in ["wasi", "native"] {
-        let base_dir = root.join(format!("work_{target}"));
-        let base_str = base_dir.to_str().unwrap().replace('\\', "/");
-        let src_path = root.join(format!("fs_test_{target}.gob"));
+  for target in ["wasi", "native"] {
+    let base_dir = root.join(format!("work_{target}"));
+    let base_str = base_dir.to_str().unwrap().replace('\\', "/");
+    let src_path = root.join(format!("fs_test_{target}.gob"));
 
-        let src = format!(
-            r#"
+    let src = format!(
+      r#"
 use std::io::{{file_name, file_type, path}};
 effect AppIo = Console + Fs;
 
@@ -1139,42 +1050,36 @@ fn main() with(Io) {{
   Console::println("score={{score}}");
 }}
 "#
-        );
+    );
 
-        fs::write(&src_path, src).unwrap();
-        let out = Command::new(gob_binary())
-            .args([
-                "exec",
-                "--target",
-                target,
-                "--no-cache",
-                src_path.to_str().unwrap(),
-            ])
-            .output()
-            .expect("run gob");
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "Fs & effect alias E2E failed on --target {target}!\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            stdout.contains("wrote:hello-fs") && stdout.contains("score=20"),
-            "unexpected stdout on --target {target}: {stdout}"
-        );
-    }
+    fs::write(&src_path, src).unwrap();
+    let out = Command::new(gob_binary())
+      .args(["exec", "--target", target, "--no-cache", src_path.to_str().unwrap()])
+      .output()
+      .expect("run gob");
+    assert_eq!(
+      out.status.code(),
+      Some(0),
+      "Fs & effect alias E2E failed on --target {target}!\nstdout: {}\nstderr: {}",
+      String::from_utf8_lossy(&out.stdout),
+      String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+      stdout.contains("wrote:hello-fs") && stdout.contains("score=20"),
+      "unexpected stdout on --target {target}: {stdout}"
+    );
+  }
 
-    let _ = fs::remove_dir_all(&root);
+  let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
 fn e2e_multiline_and_raw_strings_wasi_and_native() {
-    let root = fresh_temp_dir("multiline_strings");
-    let src_path = root.join("multiline.gob");
+  let root = fresh_temp_dir("multiline_strings");
+  let src_path = root.join("multiline.gob");
 
-    let src = r####"
+  let src = r####"
 fn main() with(Console) {
   let dedented = """
       line 1
@@ -1237,51 +1142,41 @@ fn main() with(Console) {
 }
 "####;
 
-    fs::write(&src_path, src).unwrap();
+  fs::write(&src_path, src).unwrap();
 
-    for target in ["wasi", "native"] {
-        let out = Command::new(gob_binary())
-            .args([
-                "exec",
-                "--target",
-                target,
-                "--no-cache",
-                src_path.to_str().unwrap(),
-            ])
-            .output()
-            .expect("run gob");
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "multiline string E2E failed on --target {target}!\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout).trim(),
-            "multiline-all-ok",
-            "unexpected output on --target {target}"
-        );
-    }
+  for target in ["wasi", "native"] {
+    let out = Command::new(gob_binary())
+      .args(["exec", "--target", target, "--no-cache", src_path.to_str().unwrap()])
+      .output()
+      .expect("run gob");
+    assert_eq!(
+      out.status.code(),
+      Some(0),
+      "multiline string E2E failed on --target {target}!\nstdout: {}\nstderr: {}",
+      String::from_utf8_lossy(&out.stdout),
+      String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+      String::from_utf8_lossy(&out.stdout).trim(),
+      "multiline-all-ok",
+      "unexpected output on --target {target}"
+    );
+  }
 
-    let _ = fs::remove_dir_all(&root);
+  let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
 fn e2e_try_operator_multi_failed_fusion_and_fbip_wasi_and_native() {
-    let root = fresh_temp_dir("try_operator");
-    let data_file = root.join("nums.txt");
-    fs::write(&data_file, "10\n20\n30\n").unwrap();
-    let data_path = data_file.to_str().unwrap().replace('\\', "/");
-    let missing_path = root
-        .join("missing.txt")
-        .to_str()
-        .unwrap()
-        .replace('\\', "/");
-    let src_path = root.join("try_e2e.gob");
+  let root = fresh_temp_dir("try_operator");
+  let data_file = root.join("nums.txt");
+  fs::write(&data_file, "10\n20\n30\n").unwrap();
+  let data_path = data_file.to_str().unwrap().replace('\\', "/");
+  let missing_path = root.join("missing.txt").to_str().unwrap().replace('\\', "/");
+  let src_path = root.join("try_e2e.gob");
 
-    let src = format!(
-        r#"
+  let src = format!(
+    r#"
 use std::error::catch;
 use std::testing::assert;
 
@@ -1399,43 +1294,37 @@ fn main() with(Io) {{
   Console::println("try-e2e-ok");
 }}
 "#
+  );
+
+  fs::write(&src_path, src).unwrap();
+
+  for target in ["wasi", "native"] {
+    let out = Command::new(gob_binary())
+      .args(["exec", "--target", target, "--no-cache", src_path.to_str().unwrap()])
+      .output()
+      .expect("run gob");
+    assert_eq!(
+      out.status.code(),
+      Some(0),
+      "try operator E2E failed on --target {target}!\nstdout: {}\nstderr: {}",
+      String::from_utf8_lossy(&out.stdout),
+      String::from_utf8_lossy(&out.stderr)
     );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+      !stdout.contains("MUST-NOT-PRINT"),
+      "short-circuit failed on --target {target}: {stdout}"
+    );
+    assert!(
+      !stdout.contains("v=4;") && !stdout.contains("v=5;"),
+      "fused loop evaluated elements after Err on --target {target}: {stdout}"
+    );
+    assert_eq!(
+      stdout.trim(),
+      "v=1;v=2;v=3;v=1;v=2;v=3;try-e2e-ok",
+      "unexpected output on --target {target}"
+    );
+  }
 
-    fs::write(&src_path, src).unwrap();
-
-    for target in ["wasi", "native"] {
-        let out = Command::new(gob_binary())
-            .args([
-                "exec",
-                "--target",
-                target,
-                "--no-cache",
-                src_path.to_str().unwrap(),
-            ])
-            .output()
-            .expect("run gob");
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "try operator E2E failed on --target {target}!\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            !stdout.contains("MUST-NOT-PRINT"),
-            "short-circuit failed on --target {target}: {stdout}"
-        );
-        assert!(
-            !stdout.contains("v=4;") && !stdout.contains("v=5;"),
-            "fused loop evaluated elements after Err on --target {target}: {stdout}"
-        );
-        assert_eq!(
-            stdout.trim(),
-            "v=1;v=2;v=3;v=1;v=2;v=3;try-e2e-ok",
-            "unexpected output on --target {target}"
-        );
-    }
-
-    let _ = fs::remove_dir_all(&root);
+  let _ = fs::remove_dir_all(&root);
 }

@@ -17,73 +17,73 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use gobln::{check_program, format_diagnostics_json, lower_program, parse_source};
 use gobln_ir::IrInst;
 use gobln_syntax::diagnostic::{
-    E0109_FORBIDDEN_CONSTRUCT, E0202_TYPE_MISMATCH, E0204_DUPLICATE_DEFINITION, E0207_INVALID_FIELD,
+  E0109_FORBIDDEN_CONSTRUCT, E0202_TYPE_MISMATCH, E0204_DUPLICATE_DEFINITION, E0207_INVALID_FIELD,
 };
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
-    let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("gobln_task05_{tag}_{}_{id}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+  let dir = std::env::temp_dir().join(format!("gobln_task05_{tag}_{}_{id}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).expect("create temp dir");
+  dir
 }
 
 fn gob_binary() -> &'static PathBuf {
-    GOB_BIN.get_or_init(|| {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let rt_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-runtime"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("failed to build gobln-runtime");
-        assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
+  GOB_BIN.get_or_init(|| {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let rt_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-runtime"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("failed to build gobln-runtime");
+    assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
 
-        let cli_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("failed to build gob binary");
-        assert!(cli_status.success(), "cargo build --bin gob failed");
+    let cli_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("failed to build gob binary");
+    assert!(cli_status.success(), "cargo build --bin gob failed");
 
-        manifest_dir.join("target/debug/gob")
-    })
+    manifest_dir.join("target/debug/gob")
+  })
 }
 
 fn run_file_on_wasi_and_native(path: &std::path::Path) -> String {
-    let gob = gob_binary();
-    let mut outputs = Vec::new();
-    for target in ["wasi", "native"] {
-        let out = Command::new(gob)
-            .args(["exec", "--target", target, path.to_str().unwrap()])
-            .output()
-            .unwrap_or_else(|e| panic!("gob run --target {target} failed to launch: {e}"));
-        assert!(
-            out.status.success(),
-            "gob run --target {target} failed:\nstdout={}\nstderr={}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        outputs.push(String::from_utf8_lossy(&out.stdout).trim().to_string());
-    }
-    assert_eq!(outputs[0], outputs[1], "wasi and native outputs must match");
-    outputs.remove(0)
+  let gob = gob_binary();
+  let mut outputs = Vec::new();
+  for target in ["wasi", "native"] {
+    let out = Command::new(gob)
+      .args(["exec", "--target", target, path.to_str().unwrap()])
+      .output()
+      .unwrap_or_else(|e| panic!("gob run --target {target} failed to launch: {e}"));
+    assert!(
+      out.status.success(),
+      "gob run --target {target} failed:\nstdout={}\nstderr={}",
+      String::from_utf8_lossy(&out.stdout),
+      String::from_utf8_lossy(&out.stderr)
+    );
+    outputs.push(String::from_utf8_lossy(&out.stdout).trim().to_string());
+  }
+  assert_eq!(outputs[0], outputs[1], "wasi and native outputs must match");
+  outputs.remove(0)
 }
 
 fn run_source_on_wasi_and_native(tag: &str, source: &str) -> String {
-    let dir = fresh_temp_dir(tag);
-    let path = dir.join(format!("{tag}.gob"));
-    fs::write(&path, source).expect("write source");
-    let out = run_file_on_wasi_and_native(&path);
-    let _ = fs::remove_dir_all(&dir);
-    out
+  let dir = fresh_temp_dir(tag);
+  let path = dir.join(format!("{tag}.gob"));
+  fs::write(&path, source).expect("write source");
+  let out = run_file_on_wasi_and_native(&path);
+  let _ = fs::remove_dir_all(&dir);
+  out
 }
 
 #[test]
 fn nominal_record_constructors_named_variants_and_diagnostics() {
-    let src = r#"
+  let src = r#"
 use std::testing::assert;
 
 type Vec3 = (x: f64, y: f64, z: f64) derive(Eq, Show);
@@ -127,84 +127,76 @@ fn main() with(Console) {
 }
 "#;
 
-    // Verify uniform raw IR lowering to `IrInst::StructNew` (before pre-RC SROA unboxes non-escaping ones).
-    let ast = parse_source("ctors.gob", src)
-        .unwrap_or_else(|d| panic!("{}", format_diagnostics_json(&d)));
-    let typed = check_program("ctors.gob", src, &ast)
-        .unwrap_or_else(|d| panic!("{}", format_diagnostics_json(&d)));
-    let ir = gobln_ir::lower_program_raw(&typed);
-    let struct_new_count = ir
-        .functions
-        .iter()
-        .flat_map(|f| &f.blocks)
-        .flat_map(|b| &b.insts)
-        .filter(|i| matches!(i, IrInst::StructNew { .. }))
-        .count();
+  // Verify uniform raw IR lowering to `IrInst::StructNew` (before pre-RC SROA unboxes non-escaping ones).
+  let ast = parse_source("ctors.gob", src).unwrap_or_else(|d| panic!("{}", format_diagnostics_json(&d)));
+  let typed = check_program("ctors.gob", src, &ast).unwrap_or_else(|d| panic!("{}", format_diagnostics_json(&d)));
+  let ir = gobln_ir::lower_program_raw(&typed);
+  let struct_new_count = ir
+    .functions
+    .iter()
+    .flat_map(|f| &f.blocks)
+    .flat_map(|b| &b.insts)
+    .filter(|i| matches!(i, IrInst::StructNew { .. }))
+    .count();
+  assert!(
+    struct_new_count >= 9,
+    "nominal constructors must lower uniformly to StructNew"
+  );
+
+  let output = run_source_on_wasi_and_native("nominal_ctors", src);
+  assert_eq!(output, "Vec3(x: 1.0, y: 2.0, z: 3.0)|invalid|version|a|Command::Move(3, 4)");
+
+  // Parse-time rejections (E0109)
+  for bad_syntax in [
+    "fn f() -> i64 { let _p = (x: 1, y: 2); 0 }",
+    "type Point = (x: i64, y: i64);\nfn f() -> Point { Point { x: 1, y: 2 } }",
+    "enum Cmd { Move(x: i64, y: i64) }\nfn f() -> Cmd { Cmd::Move { x: 1, y: 2 } }",
+  ] {
+    let errs = parse_source("bad_ctor.gob", bad_syntax).expect_err(&format!("must fail parse: {bad_syntax}"));
     assert!(
-        struct_new_count >= 9,
-        "nominal constructors must lower uniformly to StructNew"
+      errs.iter().any(|e| e.error_code == E0109_FORBIDDEN_CONSTRUCT),
+      "expected E0109 for `{bad_syntax}`, got {errs:?}"
     );
+  }
 
-    let output = run_source_on_wasi_and_native("nominal_ctors", src);
-    assert_eq!(
-        output,
-        "Vec3(x: 1.0, y: 2.0, z: 3.0)|invalid|version|a|Command::Move(3, 4)"
+  // Type-time rejections (E0207_INVALID_FIELD)
+  let bad_field_cases = [
+    // Out-of-order named fields
+    "type Point = (x: i64, y: i64);\nfn f() -> Point { Point(y: 2, x: 1) }",
+    // Unknown field
+    "type Point = (x: i64, y: i64);\nfn f() -> Point { Point(x: 1, z: 2) }",
+    // Duplicate field
+    "type Point = (x: i64, y: i64);\nfn f() -> Point { Point(x: 1, x: 2) }",
+    // Mixed positional and named arguments
+    "type Point = (x: i64, y: i64);\nfn f() -> Point { Point(1, y: 2) }",
+    // Missing required field with no default
+    "type Point = (x: i64, y: i64);\nfn f() -> Point { Point(x: 1) }",
+    // Named argument on unnamed enum variant
+    "fn f() -> Result[i64, String] { Err(err: \"invalid\") }",
+    // Out-of-order named field on enum variant
+    "enum Cmd { Move(x: i64, y: i64) }\nfn f() -> Cmd { Cmd::Move(y: 2, x: 1) }",
+    // Named argument on regular function call
+    "fn foo(x: i64) -> i64 { x }\nfn f() -> i64 { foo(x: 1) }",
+  ];
+  for bad in bad_field_cases {
+    let ast = parse_source("bad_field.gob", bad).expect(&format!("must parse: {bad}"));
+    let errs = check_program("bad_field.gob", bad, &ast).expect_err(&format!("must fail typeck: {bad}"));
+    assert!(
+      errs.iter().any(|e| e.error_code == E0207_INVALID_FIELD),
+      "expected E0207_INVALID_FIELD for `{bad}`, got {errs:?}"
     );
-
-    // Parse-time rejections (E0109)
-    for bad_syntax in [
-        "fn f() -> i64 { let _p = (x: 1, y: 2); 0 }",
-        "type Point = (x: i64, y: i64);\nfn f() -> Point { Point { x: 1, y: 2 } }",
-        "enum Cmd { Move(x: i64, y: i64) }\nfn f() -> Cmd { Cmd::Move { x: 1, y: 2 } }",
-    ] {
-        let errs = parse_source("bad_ctor.gob", bad_syntax)
-            .expect_err(&format!("must fail parse: {bad_syntax}"));
-        assert!(
-            errs.iter()
-                .any(|e| e.error_code == E0109_FORBIDDEN_CONSTRUCT),
-            "expected E0109 for `{bad_syntax}`, got {errs:?}"
-        );
-    }
-
-    // Type-time rejections (E0207_INVALID_FIELD)
-    let bad_field_cases = [
-        // Out-of-order named fields
-        "type Point = (x: i64, y: i64);\nfn f() -> Point { Point(y: 2, x: 1) }",
-        // Unknown field
-        "type Point = (x: i64, y: i64);\nfn f() -> Point { Point(x: 1, z: 2) }",
-        // Duplicate field
-        "type Point = (x: i64, y: i64);\nfn f() -> Point { Point(x: 1, x: 2) }",
-        // Mixed positional and named arguments
-        "type Point = (x: i64, y: i64);\nfn f() -> Point { Point(1, y: 2) }",
-        // Missing required field with no default
-        "type Point = (x: i64, y: i64);\nfn f() -> Point { Point(x: 1) }",
-        // Named argument on unnamed enum variant
-        "fn f() -> Result[i64, String] { Err(err: \"invalid\") }",
-        // Out-of-order named field on enum variant
-        "enum Cmd { Move(x: i64, y: i64) }\nfn f() -> Cmd { Cmd::Move(y: 2, x: 1) }",
-        // Named argument on regular function call
-        "fn foo(x: i64) -> i64 { x }\nfn f() -> i64 { foo(x: 1) }",
-    ];
-    for bad in bad_field_cases {
-        let ast = parse_source("bad_field.gob", bad).expect(&format!("must parse: {bad}"));
-        let errs = check_program("bad_field.gob", bad, &ast)
-            .expect_err(&format!("must fail typeck: {bad}"));
-        assert!(
-            errs.iter().any(|e| e.error_code == E0207_INVALID_FIELD),
-            "expected E0207_INVALID_FIELD for `{bad}`, got {errs:?}"
-        );
-    }
+  }
 }
 
 #[test]
 fn first_arg_static_dispatch_selective_imports_and_diagnostics() {
-    let dir = fresh_temp_dir("first_arg_dispatch");
-    let math_dir = dir.join("math");
-    fs::create_dir_all(&math_dir).expect("create math dir");
+  let dir = fresh_temp_dir("first_arg_dispatch");
+  let math_dir = dir.join("math");
+  fs::create_dir_all(&math_dir).expect("create math dir");
 
-    fs::write(
-        math_dir.join("vec3.gob"),
-        r#"
+  fs::write(
+    math_dir.join("vec3.gob"),
+    r#"
 type Vec3 = (x: f64, y: f64, z: f64) derive(Eq, Show);
 
 fn scale(v: Vec3, s: f64) -> Vec3 {
@@ -215,12 +207,12 @@ fn add(a: Vec3, b: Vec3) -> Vec3 {
   Vec3(a.x + b.x, a.y + b.y, a.z + b.z)
 }
 "#,
-    )
-    .expect("write vec3.gob");
+  )
+  .expect("write vec3.gob");
 
-    fs::write(
-        math_dir.join("vec2.gob"),
-        r#"
+  fs::write(
+    math_dir.join("vec2.gob"),
+    r#"
 type Vec2 = (x: f64, y: f64) derive(Eq, Show);
 
 fn scale(v: Vec2, s: f64) -> Vec2 {
@@ -231,10 +223,10 @@ fn add(a: Vec2, b: Vec2) -> Vec2 {
   Vec2(a.x + b.x, a.y + b.y)
 }
 "#,
-    )
-    .expect("write vec2.gob");
+  )
+  .expect("write vec2.gob");
 
-    let main_src = r#"
+  let main_src = r#"
 use math::vec3::{Vec3, scale, add};
 use math::vec2::{Vec2, scale, add};
 use std::testing::assert;
@@ -250,67 +242,61 @@ fn main() with(Console) {
   Console::println("{r3}|{r2}|{q3}");
 }
 "#;
-    let main_path = dir.join("main.gob");
-    fs::write(&main_path, main_src).expect("write main.gob");
+  let main_path = dir.join("main.gob");
+  fs::write(&main_path, main_src).expect("write main.gob");
 
-    // Verify IR uses direct `IrInst::Call` with zero `DictCall`.
-    let ast = parse_source(main_path.to_str().unwrap(), main_src).unwrap();
-    let typed = check_program(main_path.to_str().unwrap(), main_src, &ast)
-        .unwrap_or_else(|d| panic!("{}", format_diagnostics_json(&d)));
-    let ir = lower_program(&typed);
-    let has_dict_call = ir
-        .functions
-        .iter()
-        .flat_map(|f| &f.blocks)
-        .flat_map(|b| &b.insts)
-        .any(|i| matches!(i, IrInst::DictCall { .. }));
-    assert!(
-        !has_dict_call,
-        "first-argument static dispatch must emit zero DictCall"
-    );
+  // Verify IR uses direct `IrInst::Call` with zero `DictCall`.
+  let ast = parse_source(main_path.to_str().unwrap(), main_src).unwrap();
+  let typed =
+    check_program(main_path.to_str().unwrap(), main_src, &ast).unwrap_or_else(|d| panic!("{}", format_diagnostics_json(&d)));
+  let ir = lower_program(&typed);
+  let has_dict_call = ir
+    .functions
+    .iter()
+    .flat_map(|f| &f.blocks)
+    .flat_map(|b| &b.insts)
+    .any(|i| matches!(i, IrInst::DictCall { .. }));
+  assert!(!has_dict_call, "first-argument static dispatch must emit zero DictCall");
 
-    let output = run_file_on_wasi_and_native(&main_path);
-    assert_eq!(
-        output,
-        "Vec3(x: 2.0, y: 5.0, z: 6.0)|Vec2(x: 7.0, y: 11.0)|Vec3(x: 1.0, y: 1.5, z: 2.0)"
-    );
-    let _ = fs::remove_dir_all(&dir);
+  let output = run_file_on_wasi_and_native(&main_path);
+  assert_eq!(
+    output,
+    "Vec3(x: 2.0, y: 5.0, z: 6.0)|Vec2(x: 7.0, y: 11.0)|Vec3(x: 1.0, y: 1.5, z: 2.0)"
+  );
+  let _ = fs::remove_dir_all(&dir);
 
-    // Overlapping first-argument types must fail with E0204_DUPLICATE_DEFINITION.
-    let overlap_src = r#"
+  // Overlapping first-argument types must fail with E0204_DUPLICATE_DEFINITION.
+  let overlap_src = r#"
     type A = (x: i64);
     fn f(a: A) -> i64 { a.x }
     fn f(a: A, y: i64) -> i64 { a.x + y }
   "#;
-    let ast = parse_source("ov.gob", overlap_src).unwrap();
-    let errs =
-        check_program("ov.gob", overlap_src, &ast).expect_err("overlapping first arg must fail");
-    assert!(
-        errs.iter()
-            .any(|e| e.error_code == E0204_DUPLICATE_DEFINITION),
-        "expected E0204_DUPLICATE_DEFINITION, got {errs:?}"
-    );
+  let ast = parse_source("ov.gob", overlap_src).unwrap();
+  let errs = check_program("ov.gob", overlap_src, &ast).expect_err("overlapping first arg must fail");
+  assert!(
+    errs.iter().any(|e| e.error_code == E0204_DUPLICATE_DEFINITION),
+    "expected E0204_DUPLICATE_DEFINITION, got {errs:?}"
+  );
 
-    // Unmatched first-argument type must fail with E0202_TYPE_MISMATCH listing candidates.
-    let unmatched_src = r#"
+  // Unmatched first-argument type must fail with E0202_TYPE_MISMATCH listing candidates.
+  let unmatched_src = r#"
     type A = (x: i64);
     type B = (x: i64);
     fn f(a: A) -> i64 { a.x }
     fn f(b: B) -> i64 { b.x }
     fn main() { let _ = f(42); }
   "#;
-    let ast = parse_source("unmatched.gob", unmatched_src).unwrap();
-    let errs = check_program("unmatched.gob", unmatched_src, &ast)
-        .expect_err("unmatched overload must fail");
-    assert!(
-        errs.iter().any(|e| e.error_code == E0202_TYPE_MISMATCH),
-        "expected E0202_TYPE_MISMATCH, got {errs:?}"
-    );
+  let ast = parse_source("unmatched.gob", unmatched_src).unwrap();
+  let errs = check_program("unmatched.gob", unmatched_src, &ast).expect_err("unmatched overload must fail");
+  assert!(
+    errs.iter().any(|e| e.error_code == E0202_TYPE_MISMATCH),
+    "expected E0202_TYPE_MISMATCH, got {errs:?}"
+  );
 }
 
 #[test]
 fn html_dsl_enum_attr_stack_array_wasi_and_native() {
-    let src = r#"
+  let src = r#"
 use std::html::{Attr, Class, Data, Html, OnClick, div, h2, text};
 
 fn render_card(title: String) with(Html) {
@@ -347,44 +333,36 @@ fn main() with(Console) {
 }
 "#;
 
-    // Verify `[Class("card"), Data("id", "1"), OnClick(...)]` lowers to stack-allocated `InlineArrayNew`
-    // with ZERO `VecFromElems`.
-    let ast =
-        parse_source("html.gob", src).unwrap_or_else(|d| panic!("{}", format_diagnostics_json(&d)));
-    let typed = check_program("html.gob", src, &ast)
-        .unwrap_or_else(|d| panic!("{}", format_diagnostics_json(&d)));
-    let ir = lower_program(&typed);
-    let has_inline_array = ir
-        .functions
-        .iter()
-        .flat_map(|f| &f.blocks)
-        .flat_map(|b| &b.insts)
-        .any(|i| matches!(i, IrInst::InlineArrayNew { .. }));
-    let has_vec_from_elems = ir
-        .functions
-        .iter()
-        .flat_map(|f| &f.blocks)
-        .flat_map(|b| &b.insts)
-        .any(|i| matches!(i, IrInst::VecFromElems { .. }));
-    assert!(
-        has_inline_array,
-        "non-empty HTML attrs literal must lower to InlineArrayNew (Array[Attr, N])"
-    );
-    assert!(
-        !has_vec_from_elems,
-        "HTML attrs literal must not heap-allocate a Vec"
-    );
+  // Verify `[Class("card"), Data("id", "1"), OnClick(...)]` lowers to stack-allocated `InlineArrayNew`
+  // with ZERO `VecFromElems`.
+  let ast = parse_source("html.gob", src).unwrap_or_else(|d| panic!("{}", format_diagnostics_json(&d)));
+  let typed = check_program("html.gob", src, &ast).unwrap_or_else(|d| panic!("{}", format_diagnostics_json(&d)));
+  let ir = lower_program(&typed);
+  let has_inline_array = ir
+    .functions
+    .iter()
+    .flat_map(|f| &f.blocks)
+    .flat_map(|b| &b.insts)
+    .any(|i| matches!(i, IrInst::InlineArrayNew { .. }));
+  let has_vec_from_elems = ir
+    .functions
+    .iter()
+    .flat_map(|f| &f.blocks)
+    .flat_map(|b| &b.insts)
+    .any(|i| matches!(i, IrInst::VecFromElems { .. }));
+  assert!(
+    has_inline_array,
+    "non-empty HTML attrs literal must lower to InlineArrayNew (Array[Attr, N])"
+  );
+  assert!(!has_vec_from_elems, "HTML attrs literal must not heap-allocate a Vec");
 
-    let output = run_source_on_wasi_and_native("html_dsl", src);
-    assert_eq!(
-        output,
-        "<div class=card data-id=1 onclick=fn<h2>Hello</h2></div>"
-    );
+  let output = run_source_on_wasi_and_native("html_dsl", src);
+  assert_eq!(output, "<div class=card data-id=1 onclick=fn<h2>Hello</h2></div>");
 }
 
 #[test]
 fn numeric_rem_and_float_total_order_map_set_wasi_and_native() {
-    let src = r#"
+  let src = r#"
 use std::collections::map::Map;
 use std::collections::set::Set;
 use std::collections::sorted_map::SortedMap;
@@ -473,6 +451,6 @@ fn main() with(Console) {
 }
 "#;
 
-    let output = run_source_on_wasi_and_native("float_total_order", src);
-    assert_eq!(output, "float_total_order_ok");
+  let output = run_source_on_wasi_and_native("float_total_order", src);
+  assert_eq!(output, "float_total_order_ok");
 }

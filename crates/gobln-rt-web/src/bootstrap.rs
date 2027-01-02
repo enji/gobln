@@ -1,8 +1,7 @@
 //! Zero-dependency HTML and ES-module JS bootstrap assets for Gobln `web-fullstack` apps.
 
-use std::fs;
-use std::io;
 use std::path::Path;
+use std::{fs, io};
 
 /// Minimal ES-module bootstrap script loading `/client.wasm` and bridging DOM/RPC hooks.
 pub const APP_JS: &str = r#"const encoder = new TextEncoder();
@@ -455,138 +454,130 @@ boot().catch((err) => console.error(err));
 "#;
 
 fn escape_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
-        }
+  let mut out = String::with_capacity(input.len());
+  for ch in input.chars() {
+    match ch {
+      '&' => out.push_str("&amp;"),
+      '<' => out.push_str("&lt;"),
+      '>' => out.push_str("&gt;"),
+      '"' => out.push_str("&quot;"),
+      '\'' => out.push_str("&#39;"),
+      _ => out.push(ch),
     }
-    out
+  }
+  out
 }
 
 /// Renders the minimal `index.html` bootstrap document with an HTML-escaped `<title>`.
 pub fn render_index_html(title: &str) -> String {
-    let escaped_title = escape_html(title);
-    format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>{escaped_title}</title>\n</head>\n<body>\n  <div id=\"app\"></div>\n  <script type=\"module\" src=\"/app.js\"></script>\n</body>\n</html>\n"
-    )
+  let escaped_title = escape_html(title);
+  format!(
+    "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>{escaped_title}</title>\n</head>\n<body>\n  <div id=\"app\"></div>\n  <script type=\"module\" src=\"/app.js\"></script>\n</body>\n</html>\n"
+  )
 }
 
 /// Deterministically writes `index.html` and `app.js` into `dist_dir` (creating it if needed).
 pub fn write_bootstrap_assets(dist_dir: &Path, title: &str) -> io::Result<()> {
-    fs::create_dir_all(dist_dir)?;
-    fs::write(dist_dir.join("index.html"), render_index_html(title))?;
-    fs::write(dist_dir.join("app.js"), APP_JS)?;
-    Ok(())
+  fs::create_dir_all(dist_dir)?;
+  fs::write(dist_dir.join("index.html"), render_index_html(title))?;
+  fs::write(dist_dir.join("app.js"), APP_JS)?;
+  Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+  use std::path::PathBuf;
+  use std::sync::atomic::{AtomicUsize, Ordering};
 
-    static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+  use super::*;
 
-    fn temp_dist(tag: &str) -> PathBuf {
-        let id = TMP_SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!(
-            "gobln_rt_web_bootstrap_{tag}_{}_{id}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        dir
+  static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+  fn temp_dist(tag: &str) -> PathBuf {
+    let id = TMP_SEQ.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("gobln_rt_web_bootstrap_{tag}_{}_{id}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    dir
+  }
+
+  #[test]
+  fn renders_index_html_and_escapes_title() {
+    let html = render_index_html("Gobln Counter");
+    assert!(html.contains("<title>Gobln Counter</title>"), "{html}");
+    assert!(html.contains("<div id=\"app\"></div>"), "{html}");
+    assert!(html.contains("<script type=\"module\" src=\"/app.js\"></script>"), "{html}");
+
+    let escaped = render_index_html("<script>&\"'");
+    assert!(escaped.contains("<title>&lt;script&gt;&amp;&quot;&#39;</title>"), "{escaped}");
+  }
+
+  #[test]
+  fn app_js_contains_required_abi_hooks() {
+    for hook in [
+      "decodeMsgpack",
+      "consumePackedResult",
+      ">> 32n",
+      "0xffffffffn",
+      "runTeaResult(decoded)",
+      "stateBytes",
+      "applyResult",
+      "dispatchCmd",
+      "runTeaResult",
+      "dom_mount",
+      "dom_set_text",
+      "data-gob-slot",
+      "textContent",
+      "indexComments",
+      "rpc_call",
+      "dom_replace_anchor",
+      "console_error",
+      "gob_mount",
+      "gob_dispatch",
+      "gob_on_rpc",
+      "gob_alloc(buf.length, 1)",
+      "gob_free(outPtr, buf.length, 1)",
+      "gob_alloc(bytes.length, 1)",
+      "gob_free(ptr, bytes.length, 1)",
+      "application/msgpack",
+      "data-gob-click",
+      "SHOW_COMMENT",
+      "instantiateStreaming",
+    ] {
+      assert!(APP_JS.contains(hook), "APP_JS missing hook `{hook}`");
     }
+  }
 
-    #[test]
-    fn renders_index_html_and_escapes_title() {
-        let html = render_index_html("Gobln Counter");
-        assert!(html.contains("<title>Gobln Counter</title>"), "{html}");
-        assert!(html.contains("<div id=\"app\"></div>"), "{html}");
-        assert!(
-            html.contains("<script type=\"module\" src=\"/app.js\"></script>"),
-            "{html}"
-        );
-
-        let escaped = render_index_html("<script>&\"'");
-        assert!(
-            escaped.contains("<title>&lt;script&gt;&amp;&quot;&#39;</title>"),
-            "{escaped}"
-        );
+  #[test]
+  fn app_js_contains_input_and_keydown_delegation() {
+    for hook in [
+      "data-gob-click",
+      "data-gob-input",
+      "addEventListener(\"input\"",
+      "data-gob-keydown",
+      "addEventListener(\"keydown\"",
+      "e.isComposing",
+      "e.key === \"Enter\"",
+    ] {
+      assert!(APP_JS.contains(hook), "APP_JS missing hook `{hook}`");
     }
+  }
 
-    #[test]
-    fn app_js_contains_required_abi_hooks() {
-        for hook in [
-            "decodeMsgpack",
-            "consumePackedResult",
-            ">> 32n",
-            "0xffffffffn",
-            "runTeaResult(decoded)",
-            "stateBytes",
-            "applyResult",
-            "dispatchCmd",
-            "runTeaResult",
-            "dom_mount",
-            "dom_set_text",
-            "data-gob-slot",
-            "textContent",
-            "indexComments",
-            "rpc_call",
-            "dom_replace_anchor",
-            "console_error",
-            "gob_mount",
-            "gob_dispatch",
-            "gob_on_rpc",
-            "gob_alloc(buf.length, 1)",
-            "gob_free(outPtr, buf.length, 1)",
-            "gob_alloc(bytes.length, 1)",
-            "gob_free(ptr, bytes.length, 1)",
-            "application/msgpack",
-            "data-gob-click",
-            "SHOW_COMMENT",
-            "instantiateStreaming",
-        ] {
-            assert!(APP_JS.contains(hook), "APP_JS missing hook `{hook}`");
-        }
-    }
+  #[test]
+  fn write_bootstrap_assets_is_deterministic() {
+    let dir = temp_dist("det");
+    write_bootstrap_assets(&dir, "Demo").expect("first write");
+    let idx1 = fs::read(dir.join("index.html")).expect("read index 1");
+    let js1 = fs::read(dir.join("app.js")).expect("read js 1");
 
-    #[test]
-    fn app_js_contains_input_and_keydown_delegation() {
-        for hook in [
-            "data-gob-click",
-            "data-gob-input",
-            "addEventListener(\"input\"",
-            "data-gob-keydown",
-            "addEventListener(\"keydown\"",
-            "e.isComposing",
-            "e.key === \"Enter\"",
-        ] {
-            assert!(APP_JS.contains(hook), "APP_JS missing hook `{hook}`");
-        }
-    }
+    write_bootstrap_assets(&dir, "Demo").expect("second write");
+    let idx2 = fs::read(dir.join("index.html")).expect("read index 2");
+    let js2 = fs::read(dir.join("app.js")).expect("read js 2");
 
-    #[test]
-    fn write_bootstrap_assets_is_deterministic() {
-        let dir = temp_dist("det");
-        write_bootstrap_assets(&dir, "Demo").expect("first write");
-        let idx1 = fs::read(dir.join("index.html")).expect("read index 1");
-        let js1 = fs::read(dir.join("app.js")).expect("read js 1");
+    assert_eq!(idx1, idx2);
+    assert_eq!(js1, js2);
+    assert_eq!(js1, APP_JS.as_bytes());
+    assert_eq!(idx1, render_index_html("Demo").as_bytes());
 
-        write_bootstrap_assets(&dir, "Demo").expect("second write");
-        let idx2 = fs::read(dir.join("index.html")).expect("read index 2");
-        let js2 = fs::read(dir.join("app.js")).expect("read js 2");
-
-        assert_eq!(idx1, idx2);
-        assert_eq!(js1, js2);
-        assert_eq!(js1, APP_JS.as_bytes());
-        assert_eq!(idx1, render_index_html("Demo").as_bytes());
-
-        let _ = fs::remove_dir_all(&dir);
-    }
+    let _ = fs::remove_dir_all(&dir);
+  }
 }

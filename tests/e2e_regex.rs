@@ -25,121 +25,111 @@ static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
-    let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("gobln_regex_{tag}_{}_{id}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+  let dir = std::env::temp_dir().join(format!("gobln_regex_{tag}_{}_{id}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).expect("create temp dir");
+  dir
 }
 
 fn manifest_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+  PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
 fn gob_binary() -> &'static PathBuf {
-    GOB_BIN.get_or_init(|| {
-        if let Some(p) = std::env::var_os("GOB_BIN") {
-            return PathBuf::from(p);
-        }
-        let dir = manifest_dir();
-        let debug_bin = dir.join("target/debug/gob");
-        if debug_bin.is_file() {
-            return debug_bin;
-        }
-        let rt_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-runtime"])
-            .current_dir(&dir)
-            .status()
-            .expect("failed to build gobln-runtime");
-        assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
+  GOB_BIN.get_or_init(|| {
+    if let Some(p) = std::env::var_os("GOB_BIN") {
+      return PathBuf::from(p);
+    }
+    let dir = manifest_dir();
+    let debug_bin = dir.join("target/debug/gob");
+    if debug_bin.is_file() {
+      return debug_bin;
+    }
+    let rt_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-runtime"])
+      .current_dir(&dir)
+      .status()
+      .expect("failed to build gobln-runtime");
+    assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
 
-        let cli_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-            .current_dir(&dir)
-            .status()
-            .expect("failed to build gob binary");
-        assert!(cli_status.success(), "cargo build --bin gob failed");
+    let cli_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+      .current_dir(&dir)
+      .status()
+      .expect("failed to build gob binary");
+    assert!(cli_status.success(), "cargo build --bin gob failed");
 
-        debug_bin
-    })
+    debug_bin
+  })
 }
 
 fn count_nm_regex_symbols(bin: &PathBuf) -> usize {
-    let out = Command::new("nm")
-        .arg(bin)
-        .output()
-        .expect("run nm on native binary");
-    assert!(
-        out.status.success(),
-        "nm failed on {}: {}",
-        bin.display(),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|line| line.contains("gob_regex_"))
-        .count()
+  let out = Command::new("nm").arg(bin).output().expect("run nm on native binary");
+  assert!(
+    out.status.success(),
+    "nm failed on {}: {}",
+    bin.display(),
+    String::from_utf8_lossy(&out.stderr)
+  );
+  String::from_utf8_lossy(&out.stdout).lines().filter(|line| line.contains("gob_regex_")).count()
 }
 
 fn list_wasm_regex_imports(wasm_bytes: &[u8]) -> Vec<String> {
-    let engine = wasmtime::Engine::default();
-    let module = wasmtime::Module::new(&engine, wasm_bytes).expect("valid wasm module");
-    module
-        .imports()
-        .filter(|imp| imp.name().contains("regex") || imp.module().contains("regex"))
-        .map(|imp| format!("{}::{}", imp.module(), imp.name()))
-        .collect()
+  let engine = wasmtime::Engine::default();
+  let module = wasmtime::Module::new(&engine, wasm_bytes).expect("valid wasm module");
+  module
+    .imports()
+    .filter(|imp| imp.name().contains("regex") || imp.module().contains("regex"))
+    .map(|imp| format!("{}::{}", imp.module(), imp.name()))
+    .collect()
 }
 
 fn count_wasm_regex_refs(wasm_bytes: &[u8]) -> usize {
-    let text = String::from_utf8_lossy(wasm_bytes);
-    text.matches("regex").count()
+  let text = String::from_utf8_lossy(wasm_bytes);
+  text.matches("regex").count()
 }
 
 #[test]
 fn stdlib_regex_conventions_and_unimported_rejected() {
-    let stdlib_src = fs::read_to_string(manifest_dir().join("library/regex.gob"))
-        .expect("read library/regex.gob");
-    for line in stdlib_src.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("//") {
-            continue;
-        }
-        assert!(
-            !trimmed.starts_with("pub "),
-            "library/regex.gob must not use `pub`: `{trimmed}`"
-        );
-        assert!(
-            !trimmed.contains("fn __"),
-            "library/regex.gob must not declare `__*` internal functions: `{trimmed}`"
-        );
+  let stdlib_src = fs::read_to_string(manifest_dir().join("library/regex.gob")).expect("read library/regex.gob");
+  for line in stdlib_src.lines() {
+    let trimmed = line.trim();
+    if trimmed.starts_with("//") {
+      continue;
     }
+    assert!(
+      !trimmed.starts_with("pub "),
+      "library/regex.gob must not use `pub`: `{trimmed}`"
+    );
+    assert!(
+      !trimmed.contains("fn __"),
+      "library/regex.gob must not declare `__*` internal functions: `{trimmed}`"
+    );
+  }
 
-    for (name, body) in [
-        ("compile_unimported", r#"let _ = compile("abc");"#),
-        ("is_match_unimported", r#"let _ = is_match(x, "abc");"#),
-    ] {
-        let src = format!(
-            "fn main() with(Console) {{\n  {body}\n}}\n"
-        );
-        let ast = gobln_syntax::parse_source(name, &src).expect("parse ok");
-        let diags = gobln_typeck::check_program(name, &src, &ast)
-            .expect_err("unimported regex call must fail typecheck");
-        assert!(
-            diags.iter().any(|d| d.error_code == "E0203_UNDEFINED_SYMBOL"),
-            "{name}: expected E0203_UNDEFINED_SYMBOL, got: {diags:?}"
-        );
-    }
+  for (name, body) in [
+    ("compile_unimported", r#"let _ = compile("abc");"#),
+    ("is_match_unimported", r#"let _ = is_match(x, "abc");"#),
+  ] {
+    let src = format!("fn main() with(Console) {{\n  {body}\n}}\n");
+    let ast = gobln_syntax::parse_source(name, &src).expect("parse ok");
+    let diags = gobln_typeck::check_program(name, &src, &ast).expect_err("unimported regex call must fail typecheck");
+    assert!(
+      diags.iter().any(|d| d.error_code == "E0203_UNDEFINED_SYMBOL"),
+      "{name}: expected E0203_UNDEFINED_SYMBOL, got: {diags:?}"
+    );
+  }
 }
 
 #[test]
 fn dce_excludes_regex_when_unimported_or_dead_on_native_and_wasm() {
-    let unimported_src = r#"
+  let unimported_src = r#"
 fn main() with(Console) {
   Console::println("hello");
 }
 "#;
-    let dead_import_src = r#"
+  let dead_import_src = r#"
 use regex::Regex;
 
 fn dead_regex_fn() -> bool {
@@ -154,93 +144,85 @@ fn main() with(Console) {
 }
 "#;
 
-    let gob = gob_binary();
-    let dir = fresh_temp_dir("dce");
+  let gob = gob_binary();
+  let dir = fresh_temp_dir("dce");
 
-    for (tag, src, expected) in [
-        ("unimported", unimported_src, "hello\n"),
-        ("dead_import", dead_import_src, "alive\n"),
-    ] {
-        let ast = gobln_syntax::parse_source(tag, src).expect("parse ok");
-        let typed = gobln_typeck::check_program(tag, src, &ast).expect("typeck ok");
-        let ir = gobln_ir::lower_program(&typed);
-        assert!(
-            !ir.required_runtime_features.contains("regex"),
-            "{tag}: post-DCE required_runtime_features must NOT contain `regex`: {:?}",
-            ir.required_runtime_features
-        );
+  for (tag, src, expected) in [
+    ("unimported", unimported_src, "hello\n"),
+    ("dead_import", dead_import_src, "alive\n"),
+  ] {
+    let ast = gobln_syntax::parse_source(tag, src).expect("parse ok");
+    let typed = gobln_typeck::check_program(tag, src, &ast).expect("typeck ok");
+    let ir = gobln_ir::lower_program(&typed);
+    assert!(
+      !ir.required_runtime_features.contains("regex"),
+      "{tag}: post-DCE required_runtime_features must NOT contain `regex`: {:?}",
+      ir.required_runtime_features
+    );
 
-        let wasm = gobln_wasm::emit_wasm(&ir);
-        assert!(
-            list_wasm_regex_imports(&wasm).is_empty(),
-            "{tag}: Wasm must have zero regex_* imports, found: {:?}",
-            list_wasm_regex_imports(&wasm)
-        );
-        assert_eq!(
-            count_wasm_regex_refs(&wasm),
-            0,
-            "{tag}: Wasm must have zero regex helper/name references"
-        );
-        assert_eq!(gobln_wasm::runtime::USER_FUNC_BASE, 75);
-        assert_eq!(gobln_wasm::runtime::USER_TYPE_BASE, 80);
+    let wasm = gobln_wasm::emit_wasm(&ir);
+    assert!(
+      list_wasm_regex_imports(&wasm).is_empty(),
+      "{tag}: Wasm must have zero regex_* imports, found: {:?}",
+      list_wasm_regex_imports(&wasm)
+    );
+    assert_eq!(
+      count_wasm_regex_refs(&wasm),
+      0,
+      "{tag}: Wasm must have zero regex helper/name references"
+    );
+    assert_eq!(gobln_wasm::runtime::USER_FUNC_BASE, 75);
+    assert_eq!(gobln_wasm::runtime::USER_TYPE_BASE, 80);
 
-        let src_path = dir.join(format!("{tag}.gob"));
-        let bin_path = dir.join(format!("{tag}_native"));
-        fs::write(&src_path, src).expect("write src");
+    let src_path = dir.join(format!("{tag}.gob"));
+    let bin_path = dir.join(format!("{tag}_native"));
+    fs::write(&src_path, src).expect("write src");
 
-        let build_out = Command::new(gob)
-            .args([
-                "build",
-                "--target",
-                "native",
-                "-o",
-                bin_path.to_str().unwrap(),
-                src_path.to_str().unwrap(),
-            ])
-            .output()
-            .expect("run gob build native");
-        assert!(
-            build_out.status.success(),
-            "{tag}: gob build native failed:\nstdout={}\nstderr={}",
-            String::from_utf8_lossy(&build_out.stdout),
-            String::from_utf8_lossy(&build_out.stderr)
-        );
-        assert_eq!(
-            count_nm_regex_symbols(&bin_path),
-            0,
-            "{tag}: native binary must contain zero gob_regex_* symbols"
-        );
+    let build_out = Command::new(gob)
+      .args([
+        "build",
+        "--target",
+        "native",
+        "-o",
+        bin_path.to_str().unwrap(),
+        src_path.to_str().unwrap(),
+      ])
+      .output()
+      .expect("run gob build native");
+    assert!(
+      build_out.status.success(),
+      "{tag}: gob build native failed:\nstdout={}\nstderr={}",
+      String::from_utf8_lossy(&build_out.stdout),
+      String::from_utf8_lossy(&build_out.stderr)
+    );
+    assert_eq!(
+      count_nm_regex_symbols(&bin_path),
+      0,
+      "{tag}: native binary must contain zero gob_regex_* symbols"
+    );
 
-        let run_out = Command::new(&bin_path)
-            .output()
-            .expect("run native binary");
-        assert!(run_out.status.success(), "{tag}: native run failed");
-        assert_eq!(String::from_utf8_lossy(&run_out.stdout), expected);
+    let run_out = Command::new(&bin_path).output().expect("run native binary");
+    assert!(run_out.status.success(), "{tag}: native run failed");
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), expected);
 
-        let wasi_out = Command::new(gob)
-            .args([
-                "exec",
-                "--no-cache",
-                "--target",
-                "wasi",
-                src_path.to_str().unwrap(),
-            ])
-            .output()
-            .expect("run gob wasi");
-        assert!(
-            wasi_out.status.success(),
-            "{tag}: gob run --target wasi failed:\nstderr={}",
-            String::from_utf8_lossy(&wasi_out.stderr)
-        );
-        assert_eq!(String::from_utf8_lossy(&wasi_out.stdout), expected);
-    }
+    let wasi_out = Command::new(gob)
+      .args(["exec", "--no-cache", "--target", "wasi", src_path.to_str().unwrap()])
+      .output()
+      .expect("run gob wasi");
+    assert!(
+      wasi_out.status.success(),
+      "{tag}: gob run --target wasi failed:\nstderr={}",
+      String::from_utf8_lossy(&wasi_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&wasi_out.stdout), expected);
+  }
 
-    let _ = fs::remove_dir_all(&dir);
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn native_and_wasi_regex_functional_parity_matrix() {
-    let src = r#"
+  let src = r#"
 use regex::{Regex, Match};
 use std::testing::assert_eq;
 
@@ -405,82 +387,75 @@ fn main() with(Console) {
   Console::println("OK");
 }
 "#;
-    let gob = gob_binary();
-    let dir = fresh_temp_dir("matrix");
-    let src_path = dir.join("matrix.gob");
-    fs::write(&src_path, src).expect("write matrix.gob");
+  let gob = gob_binary();
+  let dir = fresh_temp_dir("matrix");
+  let src_path = dir.join("matrix.gob");
+  fs::write(&src_path, src).expect("write matrix.gob");
 
-    // Verify active .wasm emits gobln_host::regex_* imports cleanly and passes wasmparser validation.
-    let wasm_path = dir.join("matrix.wasm");
-    let build_wasm = Command::new(gob)
-        .args([
-            "build",
-            "--target",
-            "wasi",
-            "-o",
-            wasm_path.to_str().unwrap(),
-            src_path.to_str().unwrap(),
-        ])
-        .output()
-        .expect("gob build wasi matrix");
-    assert!(
-        build_wasm.status.success(),
-        "gob build wasi failed:\nstderr={}",
-        String::from_utf8_lossy(&build_wasm.stderr)
-    );
-    let wasm_bytes = fs::read(&wasm_path).expect("read matrix.wasm");
-    let imports = list_wasm_regex_imports(&wasm_bytes);
-    assert!(
-        imports.iter().any(|i| i == "gobln_host::regex_compile")
-            && imports.iter().any(|i| i == "gobln_host::regex_drop"),
-        "active regex wasm must import regex_compile & regex_drop, got: {imports:?}"
-    );
-    assert!(
-        !imports.iter().any(|i| i.contains("slice_utf8")),
-        "slice_utf8 must stay pure in-guest Wasm, got: {imports:?}"
-    );
+  // Verify active .wasm emits gobln_host::regex_* imports cleanly and passes wasmparser validation.
+  let wasm_path = dir.join("matrix.wasm");
+  let build_wasm = Command::new(gob)
+    .args([
+      "build",
+      "--target",
+      "wasi",
+      "-o",
+      wasm_path.to_str().unwrap(),
+      src_path.to_str().unwrap(),
+    ])
+    .output()
+    .expect("gob build wasi matrix");
+  assert!(
+    build_wasm.status.success(),
+    "gob build wasi failed:\nstderr={}",
+    String::from_utf8_lossy(&build_wasm.stderr)
+  );
+  let wasm_bytes = fs::read(&wasm_path).expect("read matrix.wasm");
+  let imports = list_wasm_regex_imports(&wasm_bytes);
+  assert!(
+    imports.iter().any(|i| i == "gobln_host::regex_compile") && imports.iter().any(|i| i == "gobln_host::regex_drop"),
+    "active regex wasm must import regex_compile & regex_drop, got: {imports:?}"
+  );
+  assert!(
+    !imports.iter().any(|i| i.contains("slice_utf8")),
+    "slice_utf8 must stay pure in-guest Wasm, got: {imports:?}"
+  );
 
-    for target in ["native", "wasi"] {
-        let out = Command::new(gob)
-            .args([
-                "exec",
-                "--no-cache",
-                "--target",
-                target,
-                src_path.to_str().unwrap(),
-            ])
-            .output()
-            .unwrap_or_else(|e| panic!("run {target} matrix failed to launch: {e}"));
-        assert!(
-            out.status.success(),
-            "{target} matrix failed:\nstdout={}\nstderr={}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout),
-            "OK\n",
-            "stdout mismatch on target {target}"
-        );
-    }
+  for target in ["native", "wasi"] {
+    let out = Command::new(gob)
+      .args(["exec", "--no-cache", "--target", target, src_path.to_str().unwrap()])
+      .output()
+      .unwrap_or_else(|e| panic!("run {target} matrix failed to launch: {e}"));
+    assert!(
+      out.status.success(),
+      "{target} matrix failed:\nstdout={}\nstderr={}",
+      String::from_utf8_lossy(&out.stdout),
+      String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+      String::from_utf8_lossy(&out.stdout),
+      "OK\n",
+      "stdout mismatch on target {target}"
+    );
+  }
 
-    let _ = fs::remove_dir_all(&dir);
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn native_regex_1000_iter_stress_zero_rc_leaks() {
-    let dir_root = manifest_dir();
-    let debug_rt = dir_root.join("target/debug/libgobln_runtime.a");
-    if !debug_rt.is_file() {
-        let rt_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-runtime"])
-            .current_dir(&dir_root)
-            .status()
-            .expect("build debug gobln-runtime");
-        assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
-    }
+  let dir_root = manifest_dir();
+  let debug_rt = dir_root.join("target/debug/libgobln_runtime.a");
+  if !debug_rt.is_file() {
+    let rt_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-runtime"])
+      .current_dir(&dir_root)
+      .status()
+      .expect("build debug gobln-runtime");
+    assert!(rt_status.success(), "cargo build -p gobln-runtime failed");
+  }
 
-    let src = r#"
+  let src = r#"
 use regex::Regex;
 use std::testing::assert_eq;
 
@@ -530,29 +505,23 @@ fn main() with(Console, Ffi) {
   Console::println("en={en} delta={delta}");
 }
 "#;
-    let gob = gob_binary();
-    let dir = fresh_temp_dir("stress");
-    let src_path = dir.join("stress.gob");
-    fs::write(&src_path, src).expect("write stress.gob");
+  let gob = gob_binary();
+  let dir = fresh_temp_dir("stress");
+  let src_path = dir.join("stress.gob");
+  fs::write(&src_path, src).expect("write stress.gob");
 
-    let out = Command::new(gob)
-        .env("GOBLN_RUNTIME_LIB", &debug_rt)
-        .args([
-            "exec",
-            "--no-cache",
-            "--target",
-            "native",
-            src_path.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run native stress");
-    assert!(
-        out.status.success(),
-        "native stress failed:\nstdout={}\nstderr={}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "en=1 delta=0\n");
+  let out = Command::new(gob)
+    .env("GOBLN_RUNTIME_LIB", &debug_rt)
+    .args(["exec", "--no-cache", "--target", "native", src_path.to_str().unwrap()])
+    .output()
+    .expect("run native stress");
+  assert!(
+    out.status.success(),
+    "native stress failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+  assert_eq!(String::from_utf8_lossy(&out.stdout), "en=1 delta=0\n");
 
-    let _ = fs::remove_dir_all(&dir);
+  let _ = fs::remove_dir_all(&dir);
 }

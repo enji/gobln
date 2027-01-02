@@ -9,40 +9,38 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gobln::{check_program, parse_source};
 use gobln_doc::{extract_stdlib, render_ai_markdown};
-use gobln_syntax::diagnostic::{
-    E0202_TYPE_MISMATCH, E0206_ARITY_MISMATCH, E0303_UNSATISFIED_TRAIT_BOUND,
-};
+use gobln_syntax::diagnostic::{E0202_TYPE_MISMATCH, E0206_ARITY_MISMATCH, E0303_UNSATISFIED_TRAIT_BOUND};
 use gobln_syntax::stdlib::load_all_stdlib_sources;
 
 static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
-    let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("gobln_cmp_{tag}_{}_{id}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+  let dir = std::env::temp_dir().join(format!("gobln_cmp_{tag}_{}_{id}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).expect("create temp dir");
+  dir
 }
 
 fn gob_binary() -> &'static PathBuf {
-    GOB_BIN.get_or_init(|| {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let cli_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("failed to build gob binary");
-        assert!(cli_status.success(), "cargo build --bin gob failed");
-        manifest_dir.join("target/debug/gob")
-    })
+  GOB_BIN.get_or_init(|| {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let cli_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("failed to build gob binary");
+    assert!(cli_status.success(), "cargo build --bin gob failed");
+    manifest_dir.join("target/debug/gob")
+  })
 }
 
 #[test]
 fn e2e_ord_max_min_clamp_primitives_floats_strings_generics_and_ties() {
-    let dir = fresh_temp_dir("main");
-    let file = dir.join("ord_cmp_test.gob");
-    let src = r#"
+  let dir = fresh_temp_dir("main");
+  let file = dir.join("ord_cmp_test.gob");
+  let src = r#"
 use std::float;
 use std::testing::{assert, assert_eq};
 
@@ -193,44 +191,44 @@ fn main() with(Console) {
   println("ok");
 }
 "#;
-    fs::write(&file, src).expect("write ord_cmp_test.gob");
+  fs::write(&file, src).expect("write ord_cmp_test.gob");
 
-    for target in ["wasi", "native"] {
-        let out = Command::new(gob_binary())
-            .args(["test", file.to_str().unwrap(), "--target", target])
-            .output()
-            .expect("run gob test");
-        assert!(
-            out.status.success(),
-            "gob test --target {target} failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+  for target in ["wasi", "native"] {
+    let out = Command::new(gob_binary())
+      .args(["test", file.to_str().unwrap(), "--target", target])
+      .output()
+      .expect("run gob test");
+    assert!(
+      out.status.success(),
+      "gob test --target {target} failed:\nstdout: {}\nstderr: {}",
+      String::from_utf8_lossy(&out.stdout),
+      String::from_utf8_lossy(&out.stderr)
+    );
 
-        let run = Command::new(gob_binary())
-            .args(["exec", "--target", target, file.to_str().unwrap()])
-            .output()
-            .expect("run gob run");
-        assert!(
-            run.status.success(),
-            "gob run --target {target} failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&run.stdout),
-            String::from_utf8_lossy(&run.stderr)
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&run.stdout),
-            "XLHok\n",
-            "each Ord::clamp argument must evaluate exactly once on target `{target}`"
-        );
-    }
-    let _ = fs::remove_dir_all(&dir);
+    let run = Command::new(gob_binary())
+      .args(["exec", "--target", target, file.to_str().unwrap()])
+      .output()
+      .expect("run gob run");
+    assert!(
+      run.status.success(),
+      "gob run --target {target} failed:\nstdout: {}\nstderr: {}",
+      String::from_utf8_lossy(&run.stdout),
+      String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+      String::from_utf8_lossy(&run.stdout),
+      "XLHok\n",
+      "each Ord::clamp argument must evaluate exactly once on target `{target}`"
+    );
+  }
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn e2e_user_defined_max_and_clamp_are_not_shadowed() {
-    let dir = fresh_temp_dir("user_shadow");
-    let file = dir.join("user_shadow.gob");
-    let src = r#"
+  let dir = fresh_temp_dir("user_shadow");
+  let file = dir.join("user_shadow.gob");
+  let src = r#"
 use std::testing::assert_eq;
 
 fn max(a: i64, b: i64) -> i64 {
@@ -251,25 +249,25 @@ test "user-defined max and clamp win over Ord max and clamp" {
   assert_eq(Ord::clamp(12, 0, 10), 10);
 }
 "#;
-    fs::write(&file, src).expect("write user_shadow.gob");
+  fs::write(&file, src).expect("write user_shadow.gob");
 
-    let out = Command::new(gob_binary())
-        .args(["test", file.to_str().unwrap(), "--target", "wasi"])
-        .output()
-        .expect("run gob test");
-    assert!(
-        out.status.success(),
-        "gob test failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let _ = fs::remove_dir_all(&dir);
+  let out = Command::new(gob_binary())
+    .args(["test", file.to_str().unwrap(), "--target", "wasi"])
+    .output()
+    .expect("run gob test");
+  assert!(
+    out.status.success(),
+    "gob test failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn ord_cmp_diagnostics_and_std_cmp_removed() {
-    // Non-Ord type rejected with E0303_UNSATISFIED_TRAIT_BOUND
-    let non_ord = r#"
+  // Non-Ord type rejected with E0303_UNSATISFIED_TRAIT_BOUND
+  let non_ord = r#"
 type NoOrd = (x: i64);
 fn bad_max(a: NoOrd, b: NoOrd) -> NoOrd {
   a.max(b)
@@ -278,86 +276,67 @@ fn bad_clamp(x: NoOrd, lo: NoOrd, hi: NoOrd) -> NoOrd {
   x.clamp(lo, hi)
 }
 "#;
-    let ast1 = parse_source("no_ord.gob", non_ord).expect("parse ok");
-    let errs1 = check_program("no_ord.gob", non_ord, &ast1).expect_err("non-Ord must fail");
-    let e303_count = errs1
-        .iter()
-        .filter(|e| e.error_code == E0303_UNSATISFIED_TRAIT_BOUND)
-        .count();
-    assert_eq!(
-        e303_count, 2,
-        "expected 2 E0303_UNSATISFIED_TRAIT_BOUND, got {errs1:?}"
-    );
+  let ast1 = parse_source("no_ord.gob", non_ord).expect("parse ok");
+  let errs1 = check_program("no_ord.gob", non_ord, &ast1).expect_err("non-Ord must fail");
+  let e303_count = errs1.iter().filter(|e| e.error_code == E0303_UNSATISFIED_TRAIT_BOUND).count();
+  assert_eq!(e303_count, 2, "expected 2 E0303_UNSATISFIED_TRAIT_BOUND, got {errs1:?}");
 
-    // Mismatched types rejected with E0202_TYPE_MISMATCH
-    let mismatch_max = "fn bad(a: i64, b: u64) -> i64 { a.max(b) }";
-    let ast2 = parse_source("mm_max.gob", mismatch_max).expect("parse ok");
-    let errs2 =
-        check_program("mm_max.gob", mismatch_max, &ast2).expect_err("mismatched max must fail");
+  // Mismatched types rejected with E0202_TYPE_MISMATCH
+  let mismatch_max = "fn bad(a: i64, b: u64) -> i64 { a.max(b) }";
+  let ast2 = parse_source("mm_max.gob", mismatch_max).expect("parse ok");
+  let errs2 = check_program("mm_max.gob", mismatch_max, &ast2).expect_err("mismatched max must fail");
+  assert!(
+    errs2.iter().any(|e| e.error_code == E0202_TYPE_MISMATCH),
+    "expected E0202_TYPE_MISMATCH, got {errs2:?}"
+  );
+
+  let mismatch_clamp = "fn bad(x: i64, lo: u64, hi: i64) -> i64 { x.clamp(lo, hi) }";
+  let ast3 = parse_source("mm_clamp.gob", mismatch_clamp).expect("parse ok");
+  let errs3 = check_program("mm_clamp.gob", mismatch_clamp, &ast3).expect_err("mismatched clamp must fail");
+  assert!(
+    errs3.iter().any(|e| e.error_code == E0202_TYPE_MISMATCH),
+    "expected E0202_TYPE_MISMATCH, got {errs3:?}"
+  );
+
+  // Wrong arities rejected with E0206_ARITY_MISMATCH
+  for bad in [
+    "fn bad() { let _ = Ord::clamp(1, 2); }",
+    "fn bad() { let _ = clamp(1, 2); }",
+    "fn bad() { let _ = max(1, 2, 3); }",
+    "fn bad() { let _ = std::iter::max([1, 2], [3, 4]); }",
+    "fn bad() { let _ = std::iter::min([1, 2], [3, 4]); }",
+  ] {
+    let ast = parse_source("arity.gob", bad).expect("parse ok");
+    let errs = check_program("arity.gob", bad, &ast).expect_err(&format!("expected arity error for `{bad}`"));
     assert!(
-        errs2.iter().any(|e| e.error_code == E0202_TYPE_MISMATCH),
-        "expected E0202_TYPE_MISMATCH, got {errs2:?}"
+      errs.iter().any(|e| e.error_code == E0206_ARITY_MISMATCH),
+      "`{bad}` expected E0206_ARITY_MISMATCH, got {errs:?}"
     );
+  }
 
-    let mismatch_clamp = "fn bad(x: i64, lo: u64, hi: i64) -> i64 { x.clamp(lo, hi) }";
-    let ast3 = parse_source("mm_clamp.gob", mismatch_clamp).expect("parse ok");
-    let errs3 = check_program("mm_clamp.gob", mismatch_clamp, &ast3)
-        .expect_err("mismatched clamp must fail");
-    assert!(
-        errs3.iter().any(|e| e.error_code == E0202_TYPE_MISMATCH),
-        "expected E0202_TYPE_MISMATCH, got {errs3:?}"
-    );
-
-    // Wrong arities rejected with E0206_ARITY_MISMATCH
-    for bad in [
-        "fn bad() { let _ = Ord::clamp(1, 2); }",
-        "fn bad() { let _ = clamp(1, 2); }",
-        "fn bad() { let _ = max(1, 2, 3); }",
-        "fn bad() { let _ = std::iter::max([1, 2], [3, 4]); }",
-        "fn bad() { let _ = std::iter::min([1, 2], [3, 4]); }",
-    ] {
-        let ast = parse_source("arity.gob", bad).expect("parse ok");
-        let errs = check_program("arity.gob", bad, &ast)
-            .expect_err(&format!("expected arity error for `{bad}`"));
-        assert!(
-            errs.iter().any(|e| e.error_code == E0206_ARITY_MISMATCH),
-            "`{bad}` expected E0206_ARITY_MISMATCH, got {errs:?}"
-        );
-    }
-
-    // `use std.cmp;` and `use std.cmp.max;` fail as missing module
-    for bad in ["use std::cmp;", "use std::cmp::max;"] {
-        let ast = parse_source("missing_cmp.gob", bad).expect("parse ok");
-        let errs =
-            check_program("missing_cmp.gob", bad, &ast).expect_err(&format!("`{bad}` must fail"));
-        assert!(!errs.is_empty(), "`{bad}` must emit missing-module error");
-    }
+  // `use std.cmp;` and `use std.cmp.max;` fail as missing module
+  for bad in ["use std::cmp;", "use std::cmp::max;"] {
+    let ast = parse_source("missing_cmp.gob", bad).expect("parse ok");
+    let errs = check_program("missing_cmp.gob", bad, &ast).expect_err(&format!("`{bad}` must fail"));
+    assert!(!errs.is_empty(), "`{bad}` must emit missing-module error");
+  }
 }
 
 #[test]
 fn gob_doc_removes_std_cmp_and_documents_ord_clamp() {
-    let (root, sources) = load_all_stdlib_sources(None).expect("load stdlib");
-    let files: Vec<gobln_doc::SourceFile> = sources
-        .into_iter()
-        .map(|s| gobln_doc::SourceFile {
-            path: s.display_path,
-            rel: s.rel_path,
-            source: s.source,
-        })
-        .collect();
-    let stdlib = extract_stdlib(&root, &files).expect("extract_stdlib ok");
-    assert!(
-        stdlib.module("std::cmp").is_none(),
-        "std::cmp must be removed from stdlib"
-    );
+  let (root, sources) = load_all_stdlib_sources(None).expect("load stdlib");
+  let files: Vec<gobln_doc::SourceFile> = sources
+    .into_iter()
+    .map(|s| gobln_doc::SourceFile {
+      path: s.display_path,
+      rel: s.rel_path,
+      source: s.source,
+    })
+    .collect();
+  let stdlib = extract_stdlib(&root, &files).expect("extract_stdlib ok");
+  assert!(stdlib.module("std::cmp").is_none(), "std::cmp must be removed from stdlib");
 
-    let md = render_ai_markdown(&stdlib);
-    assert!(
-        !md.contains("## `std::cmp`"),
-        "rendered stdlib.md must not contain std::cmp"
-    );
-    assert!(
-        md.contains("`Ord::clamp`"),
-        "rendered stdlib.md must document Ord::clamp"
-    );
+  let md = render_ai_markdown(&stdlib);
+  assert!(!md.contains("## `std::cmp`"), "rendered stdlib.md must not contain std::cmp");
+  assert!(md.contains("`Ord::clamp`"), "rendered stdlib.md must document Ord::clamp");
 }

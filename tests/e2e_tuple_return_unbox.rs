@@ -30,143 +30,120 @@ static GOB_BIN: OnceLock<PathBuf> = OnceLock::new();
 #[derive(Debug)]
 struct ProcExit(i32);
 impl std::fmt::Display for ProcExit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "proc_exit({})", self.0)
-    }
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "proc_exit({})", self.0)
+  }
 }
 impl std::error::Error for ProcExit {}
 
 fn fresh_temp_dir(tag: &str) -> PathBuf {
-    let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir =
-        std::env::temp_dir().join(format!("gobln_tuple_ret_{tag}_{}_{id}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+  let id = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+  let dir = std::env::temp_dir().join(format!("gobln_tuple_ret_{tag}_{}_{id}", std::process::id()));
+  let _ = fs::remove_dir_all(&dir);
+  fs::create_dir_all(&dir).expect("create temp dir");
+  dir
 }
 
 fn gob_binary() -> &'static PathBuf {
-    GOB_BIN.get_or_init(|| {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let rt_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-runtime"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("build gobln-runtime");
-        assert!(rt_status.success());
-        let cli_status = Command::new("cargo")
-            .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
-            .current_dir(&manifest_dir)
-            .status()
-            .expect("build gob");
-        assert!(cli_status.success());
-        manifest_dir.join("target/debug/gob")
-    })
+  GOB_BIN.get_or_init(|| {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let rt_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-runtime"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("build gobln-runtime");
+    assert!(rt_status.success());
+    let cli_status = Command::new("cargo")
+      .args(["build", "--offline", "-p", "gobln-cli", "--bin", "gob"])
+      .current_dir(&manifest_dir)
+      .status()
+      .expect("build gob");
+    assert!(cli_status.success());
+    manifest_dir.join("target/debug/gob")
+  })
 }
 
 fn run_wasm_checked(src: &str) -> (i32, String, i32) {
-    let owned = src.to_string();
-    std::thread::Builder::new()
-        .stack_size(8 * 1024 * 1024)
-        .spawn(move || {
-            let ast = parse_source("tuple_ret.gob", &owned).expect("parse ok");
-            let typed = check_program("tuple_ret.gob", &owned, &ast).expect("typeck ok");
-            let ir = lower_program(&typed);
-            let wasm = emit_wasm(&ir);
-            wasmparser::Validator::new()
-                .validate_all(&wasm)
-                .expect("valid wasm");
+  let owned = src.to_string();
+  std::thread::Builder::new()
+    .stack_size(8 * 1024 * 1024)
+    .spawn(move || {
+      let ast = parse_source("tuple_ret.gob", &owned).expect("parse ok");
+      let typed = check_program("tuple_ret.gob", &owned, &ast).expect("typeck ok");
+      let ir = lower_program(&typed);
+      let wasm = emit_wasm(&ir);
+      wasmparser::Validator::new().validate_all(&wasm).expect("valid wasm");
 
-            let engine = Engine::default();
-            let module = Module::new(&engine, &wasm).expect("load wasm");
-            let mut linker = Linker::new(&engine);
-            linker
-                .func_wrap(
-                    "wasi_snapshot_preview1",
-                    "fd_write",
-                    |mut caller: Caller<'_, Vec<u8>>,
-                     fd: i32,
-                     iovs: i32,
-                     iovs_len: i32,
-                     nwritten: i32|
-                     -> i32 {
-                        if fd != 1 && fd != 2 {
-                            return 8;
-                        }
-                        let mem = caller.get_export("memory").unwrap().into_memory().unwrap();
-                        let mut total = 0u32;
-                        for i in 0..iovs_len {
-                            let base = (iovs + i * 8) as usize;
-                            let ptr = u32::from_le_bytes(
-                                mem.data(&caller)[base..base + 4].try_into().unwrap(),
-                            ) as usize;
-                            let len = u32::from_le_bytes(
-                                mem.data(&caller)[base + 4..base + 8].try_into().unwrap(),
-                            ) as usize;
-                            if fd == 1 {
-                                let bytes = mem.data(&caller)[ptr..ptr + len].to_vec();
-                                caller.data_mut().extend_from_slice(&bytes);
-                            }
-                            total += len as u32;
-                        }
-                        mem.data_mut(&mut caller)[nwritten as usize..nwritten as usize + 4]
-                            .copy_from_slice(&total.to_le_bytes());
-                        0
-                    },
-                )
-                .unwrap();
-            linker
-                .func_wrap(
-                    "wasi_snapshot_preview1",
-                    "proc_exit",
-                    |_caller: Caller<'_, Vec<u8>>, code: i32| -> Result<(), wasmtime::Error> {
-                        Err(wasmtime::Error::new(ProcExit(code)))
-                    },
-                )
-                .unwrap();
+      let engine = Engine::default();
+      let module = Module::new(&engine, &wasm).expect("load wasm");
+      let mut linker = Linker::new(&engine);
+      linker
+        .func_wrap(
+          "wasi_snapshot_preview1",
+          "fd_write",
+          |mut caller: Caller<'_, Vec<u8>>, fd: i32, iovs: i32, iovs_len: i32, nwritten: i32| -> i32 {
+            if fd != 1 && fd != 2 {
+              return 8;
+            }
+            let mem = caller.get_export("memory").unwrap().into_memory().unwrap();
+            let mut total = 0u32;
+            for i in 0..iovs_len {
+              let base = (iovs + i * 8) as usize;
+              let ptr = u32::from_le_bytes(mem.data(&caller)[base..base + 4].try_into().unwrap()) as usize;
+              let len = u32::from_le_bytes(mem.data(&caller)[base + 4..base + 8].try_into().unwrap()) as usize;
+              if fd == 1 {
+                let bytes = mem.data(&caller)[ptr..ptr + len].to_vec();
+                caller.data_mut().extend_from_slice(&bytes);
+              }
+              total += len as u32;
+            }
+            mem.data_mut(&mut caller)[nwritten as usize..nwritten as usize + 4].copy_from_slice(&total.to_le_bytes());
+            0
+          },
+        )
+        .unwrap();
+      linker
+        .func_wrap(
+          "wasi_snapshot_preview1",
+          "proc_exit",
+          |_caller: Caller<'_, Vec<u8>>, code: i32| -> Result<(), wasmtime::Error> {
+            Err(wasmtime::Error::new(ProcExit(code)))
+          },
+        )
+        .unwrap();
 
-            let mut store = Store::new(&engine, Vec::new());
-            let instance = linker
-                .instantiate(&mut store, &module)
-                .expect("instantiate");
-            let start = instance
-                .get_typed_func::<(), ()>(&mut store, "_start")
-                .unwrap();
-            let live_fn = instance
-                .get_typed_func::<(), i32>(&mut store, "__gob_live_allocs")
-                .unwrap();
-            let code = match start.call(&mut store, ()) {
-                Ok(()) => 0,
-                Err(err) => err
-                    .downcast_ref::<ProcExit>()
-                    .map(|p| p.0)
-                    .unwrap_or_else(|| panic!("trap: {err}")),
-            };
-            let live = live_fn.call(&mut store, ()).unwrap();
-            let out = String::from_utf8(store.into_data()).unwrap();
-            (code, out, live)
-        })
-        .unwrap()
-        .join()
-        .unwrap()
+      let mut store = Store::new(&engine, Vec::new());
+      let instance = linker.instantiate(&mut store, &module).expect("instantiate");
+      let start = instance.get_typed_func::<(), ()>(&mut store, "_start").unwrap();
+      let live_fn = instance.get_typed_func::<(), i32>(&mut store, "__gob_live_allocs").unwrap();
+      let code = match start.call(&mut store, ()) {
+        Ok(()) => 0,
+        Err(err) => err.downcast_ref::<ProcExit>().map(|p| p.0).unwrap_or_else(|| panic!("trap: {err}")),
+      };
+      let live = live_fn.call(&mut store, ()).unwrap();
+      let out = String::from_utf8(store.into_data()).unwrap();
+      (code, out, live)
+    })
+    .unwrap()
+    .join()
+    .unwrap()
 }
 
 fn assert_dual_backend_zero_leak(tag: &str, imports: &str, body: &str, expected: &str) {
-    let wasm_src =
-        format!("{imports}\n{body}\nfn main() with(Console, Diverge) {{ run_all(); }}\n");
-    let (wcode, wout, wlive) = run_wasm_checked(&wasm_src);
-    assert_eq!(wcode, 0, "[{tag}] wasm exit code != 0");
-    assert_eq!(wout, expected, "[{tag}] wasm stdout mismatch");
-    assert_eq!(wlive, 0, "[{tag}] wasm leaked {wlive} allocations");
+  let wasm_src = format!("{imports}\n{body}\nfn main() with(Console, Diverge) {{ run_all(); }}\n");
+  let (wcode, wout, wlive) = run_wasm_checked(&wasm_src);
+  assert_eq!(wcode, 0, "[{tag}] wasm exit code != 0");
+  assert_eq!(wout, expected, "[{tag}] wasm stdout mismatch");
+  assert_eq!(wlive, 0, "[{tag}] wasm leaked {wlive} allocations");
 
-    let ast = parse_source("tuple_ret.gob", &wasm_src).expect("parse ok");
-    let typed = check_program("tuple_ret.gob", &wasm_src, &ast).expect("typeck ok");
-    let ir = lower_program(&typed);
-    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
-    let _ = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("LLVM opt -O2 must pass");
+  let ast = parse_source("tuple_ret.gob", &wasm_src).expect("parse ok");
+  let typed = check_program("tuple_ret.gob", &wasm_src, &ast).expect("typeck ok");
+  let ir = lower_program(&typed);
+  let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  let _ = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("LLVM opt -O2 must pass");
 
-    let native_src = format!(
-        r#"{imports}
+  let native_src = format!(
+    r#"{imports}
 extern "C" {{
   fn gob_alloc_telemetry_enabled() -> i32;
   fn gob_get_live_allocs() -> i64;
@@ -180,33 +157,29 @@ fn main() with(Console, Diverge, Ffi) {{
   assert(after == before);
 }}
 "#
-    );
-    let bin = gob_binary();
-    let dir = fresh_temp_dir(tag);
-    let file = dir.join(format!("{tag}.gob"));
-    fs::write(&file, native_src).unwrap();
-    let out = Command::new(bin)
-        .args(["exec", "--no-cache", "--target", "native"])
-        .arg(&file)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "[{tag}] native failed:\nstdout={}\nstderr={}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        expected,
-        "[{tag}] native stdout mismatch"
-    );
-    let _ = fs::remove_dir_all(&dir);
+  );
+  let bin = gob_binary();
+  let dir = fresh_temp_dir(tag);
+  let file = dir.join(format!("{tag}.gob"));
+  fs::write(&file, native_src).unwrap();
+  let out = Command::new(bin).args(["exec", "--no-cache", "--target", "native"]).arg(&file).output().unwrap();
+  assert!(
+    out.status.success(),
+    "[{tag}] native failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+  assert_eq!(
+    String::from_utf8_lossy(&out.stdout),
+    expected,
+    "[{tag}] native stdout mismatch"
+  );
+  let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn scalar_recursive_2tuple_with_branch_and_match_merges() {
-    let body = r#"
+  let body = r#"
 fn fib_pair(n: i64) -> (i64, i64) with(Diverge) {
   if n <= 0 {
     (0, 1)
@@ -232,38 +205,36 @@ fn run_all() with(Console, Diverge) {
   println("{f10},{f11},{c0a},{c0b},{c1a},{c1b},{c5a},{c5b}");
 }
 "#;
-    assert_dual_backend_zero_leak("scalar_rec", "", body, "55,89,10,20,30,40,5,10\n");
+  assert_dual_backend_zero_leak("scalar_rec", "", body, "55,89,10,20,30,40,5,10\n");
 
-    let src = format!("{body}\nfn main() with(Console, Diverge) {{ run_all(); }}\n");
-    let ast = parse_source("scalar_rec.gob", &src).expect("parse ok");
-    let typed = check_program("scalar_rec.gob", &src, &ast).expect("typeck ok");
-    let mut ir = lower_program_raw(&typed);
-    optimize_pre_rc(
-        &mut ir,
-        &OptOptions {
-            inline: false,
-            ..OptOptions::default()
-        },
+  let src = format!("{body}\nfn main() with(Console, Diverge) {{ run_all(); }}\n");
+  let ast = parse_source("scalar_rec.gob", &src).expect("parse ok");
+  let typed = check_program("scalar_rec.gob", &src, &ast).expect("typeck ok");
+  let mut ir = lower_program_raw(&typed);
+  optimize_pre_rc(
+    &mut ir,
+    &OptOptions {
+      inline: false,
+      ..OptOptions::default()
+    },
+  );
+  for fname in ["fib_pair", "classify_pair"] {
+    let f = ir.functions.iter().find(|f| f.name == fname).expect(fname);
+    assert!(
+      f.ret_multi_types(&ir.structs).is_some(),
+      "{fname} must be unboxed to multi-value return"
     );
-    for fname in ["fib_pair", "classify_pair"] {
-        let f = ir.functions.iter().find(|f| f.name == fname).expect(fname);
-        assert!(
-            f.ret_multi_types(&ir.structs).is_some(),
-            "{fname} must be unboxed to multi-value return"
-        );
-        assert!(
-            f.blocks
-                .iter()
-                .any(|b| matches!(b.term, Terminator::ReturnMulti { .. })),
-            "{fname} must emit ReturnMulti"
-        );
-    }
+    assert!(
+      f.blocks.iter().any(|b| matches!(b.term, Terminator::ReturnMulti { .. })),
+      "{fname} must emit ReturnMulti"
+    );
+  }
 }
 
 #[test]
 fn arena_and_vec_2tuple_returns_have_zero_tuple_allocs_in_ir_and_ll() {
-    let imports = "use std::collections::arena;\nuse std::collections::vec;\n";
-    let body = r#"
+  let imports = "use std::collections::arena;\nuse std::collections::vec;\n";
+  let body = r#"
 enum Node {
   Leaf,
   Branch(Id[Node], Id[Node]),
@@ -303,79 +274,72 @@ fn run_all() with(Console, Diverge) {
   println("{cnt},{n1},{n2},{l}");
 }
 "#;
-    assert_dual_backend_zero_leak("arena_vec_unbox", imports, body, "31,1,2,2\n");
+  assert_dual_backend_zero_leak("arena_vec_unbox", imports, body, "31,1,2,2\n");
 
-    let src = format!("{imports}\n{body}\nfn main() with(Console, Diverge) {{ run_all(); }}\n");
-    let ast = parse_source("arena_vec_unbox.gob", &src).expect("parse ok");
-    let typed = check_program("arena_vec_unbox.gob", &src, &ast).expect("typeck ok");
-    let mut ir_no_inline = lower_program_raw(&typed);
-    optimize_pre_rc(
-        &mut ir_no_inline,
-        &OptOptions {
-            inline: false,
-            ..OptOptions::default()
-        },
-    );
-    let pn = ir_no_inline
-        .functions
-        .iter()
-        .find(|f| f.name == "push_and_len")
-        .expect("push_and_len");
-    assert!(
-        pn.ret_multi_types(&ir_no_inline.structs).is_some(),
-        "push_and_len must have ret_multi_types when not inlined"
-    );
+  let src = format!("{imports}\n{body}\nfn main() with(Console, Diverge) {{ run_all(); }}\n");
+  let ast = parse_source("arena_vec_unbox.gob", &src).expect("parse ok");
+  let typed = check_program("arena_vec_unbox.gob", &src, &ast).expect("typeck ok");
+  let mut ir_no_inline = lower_program_raw(&typed);
+  optimize_pre_rc(
+    &mut ir_no_inline,
+    &OptOptions {
+      inline: false,
+      ..OptOptions::default()
+    },
+  );
+  let pn = ir_no_inline.functions.iter().find(|f| f.name == "push_and_len").expect("push_and_len");
+  assert!(
+    pn.ret_multi_types(&ir_no_inline.structs).is_some(),
+    "push_and_len must have ret_multi_types when not inlined"
+  );
 
-    let ir = lower_program(&typed);
-    for fname in ["make_tree"] {
-        let f = ir.functions.iter().find(|f| f.name == fname).expect(fname);
-        assert!(
-            f.ret_multi_types(&ir.structs).is_some(),
-            "{fname} must have ret_multi_types"
-        );
-        for bb in &f.blocks {
-            for inst in &bb.insts {
-                if let IrInst::StructNew { struct_id, .. } = inst {
-                    let sname = &ir.structs[struct_id.0 as usize].name;
-                    assert!(
-                        !sname.starts_with("__Tuple"),
-                        "{fname} must not allocate {sname}, found {inst:?}"
-                    );
-                }
-                assert!(
-                    !matches!(inst, IrInst::RcInc { .. } | IrInst::RcDec { .. }),
-                    "{fname} must have zero wrapper RC ops, found {inst:?}"
-                );
-            }
+  let ir = lower_program(&typed);
+  for fname in ["make_tree"] {
+    let f = ir.functions.iter().find(|f| f.name == fname).expect(fname);
+    assert!(f.ret_multi_types(&ir.structs).is_some(), "{fname} must have ret_multi_types");
+    for bb in &f.blocks {
+      for inst in &bb.insts {
+        if let IrInst::StructNew { struct_id, .. } = inst {
+          let sname = &ir.structs[struct_id.0 as usize].name;
+          assert!(
+            !sname.starts_with("__Tuple"),
+            "{fname} must not allocate {sname}, found {inst:?}"
+          );
         }
+        assert!(
+          !matches!(inst, IrInst::RcInc { .. } | IrInst::RcDec { .. }),
+          "{fname} must have zero wrapper RC ops, found {inst:?}"
+        );
+      }
     }
+  }
 
-    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
-    let opt_ll = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("opt -O2 ok");
-    let make_tree_ll = opt_ll
-        .split("define ")
-        .find(|s| s.contains("@__gob_fn_") && s.contains("_make_tree("))
-        .expect("make_tree in opt_ll");
-    assert!(
-        make_tree_ll.starts_with("internal fastcc { ptr, i64 }"),
-        "expected LLVM signature `internal fastcc {{ ptr, i64 }}`, got:\n{}",
-        make_tree_ll.lines().next().unwrap_or("")
-    );
-    let alloc_calls = make_tree_ll.matches("gob_alloc_uninit(").count();
-    assert_eq!(
-        alloc_calls, 1,
-        "make_tree must have only 1 gob_alloc_uninit (for Node::Branch), not __Tuple4 wrappers:\n{make_tree_ll}"
-    );
-    assert!(
-        !make_tree_ll.contains("gob_rc_dec") && !make_tree_ll.contains("gob_free"),
-        "make_tree must have zero gob_rc_dec / gob_free calls:\n{make_tree_ll}"
-    );
+  let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  let opt_ll = optimize_llvm_ir(&raw_ll, OptLevel::O2).expect("opt -O2 ok");
+  let make_tree_ll = opt_ll
+    .split("define ")
+    .find(|s| s.contains("@__gob_fn_") && s.contains("_make_tree("))
+    .expect("make_tree in opt_ll");
+  assert!(
+    make_tree_ll.starts_with("internal fastcc { ptr, i64 }"),
+    "expected LLVM signature `internal fastcc {{ ptr, i64 }}`, got:\n{}",
+    make_tree_ll.lines().next().unwrap_or("")
+  );
+  let alloc_calls = make_tree_ll.matches("gob_alloc_uninit(").count();
+  assert_eq!(
+    alloc_calls, 1,
+    "make_tree must have only 1 gob_alloc_uninit (for Node::Branch), not __Tuple4 wrappers:\n{make_tree_ll}"
+  );
+  assert!(
+    !make_tree_ll.contains("gob_rc_dec") && !make_tree_ll.contains("gob_free"),
+    "make_tree must have zero gob_rc_dec / gob_free calls:\n{make_tree_ll}"
+  );
 }
 
 #[test]
 fn rc_rc_pair_and_caller_mutation() {
-    let imports = "use std::collections::vec;\n";
-    let body = r#"
+  let imports = "use std::collections::vec;\n";
+  let body = r#"
 fn make_pair(label: String, x: i64) -> (String, Vec[i64]) {
   let s = "{label}:{x}";
   let xs: Vec[i64] = [x, x + 1, x + 2];
@@ -393,13 +357,13 @@ fn run_all() with(Console) {
   println("{s},{l},{z}");
 }
 "#;
-    assert_dual_backend_zero_leak("rc_rc_pair", imports, body, "item:10,4,99\n");
+  assert_dual_backend_zero_leak("rc_rc_pair", imports, body, "item:10,4,99\n");
 }
 
 #[test]
 fn aliased_rc_return_x_x_no_double_free() {
-    let imports = "use std::collections::vec;\n";
-    let body = r#"
+  let imports = "use std::collections::vec;\n";
+  let body = r#"
 fn dup_vec(x: i64) -> (Vec[i64], Vec[i64]) {
   let xs: Vec[i64] = [x, x + 1];
   (xs, xs)
@@ -419,18 +383,13 @@ fn run_all() with(Console) {
   println("{la},{lb},{s1},{s2}");
 }
 "#;
-    assert_dual_backend_zero_leak(
-        "aliased_x_x",
-        imports,
-        body,
-        "3,2,hello-gobln,hello-gobln\n",
-    );
+  assert_dual_backend_zero_leak("aliased_x_x", imports, body, "3,2,hello-gobln,hello-gobln\n");
 }
 
 #[test]
 fn duplicate_field_read_and_unused_field_destructuring() {
-    let imports = "use std::collections::vec;\n";
-    let body = r#"
+  let imports = "use std::collections::vec;\n";
+  let body = r#"
 fn make_info(n: i64) -> (Vec[i64], String) {
   ([n, n + 10], "msg-{n}")
 }
@@ -445,13 +404,13 @@ fn run_all() with(Console) {
   println("{len1},{len2},{only_msg},{l}");
 }
 "#;
-    assert_dual_backend_zero_leak("dup_and_unused", imports, body, "2,2,msg-9,2\n");
+  assert_dual_backend_zero_leak("dup_and_unused", imports, body, "2,2,msg-9,2\n");
 }
 
 #[test]
 fn ignored_rc_return_drops_both_fields() {
-    let imports = "use std::collections::vec;\n";
-    let body = r#"
+  let imports = "use std::collections::vec;\n";
+  let body = r#"
 fn make_garbage(n: i64) -> (Vec[i64], String) {
   ([n, n + 1, n + 2], "tmp-{n}")
 }
@@ -463,13 +422,13 @@ fn run_all() with(Console) {
   println("ok");
 }
 "#;
-    assert_dual_backend_zero_leak("ignored_rc_ret", imports, body, "ok\n");
+  assert_dual_backend_zero_leak("ignored_rc_ret", imports, body, "ok\n");
 }
 
 #[test]
 fn early_return_effects_and_mixed_bool_f64_pairs() {
-    let imports = "use std::float;\n";
-    let body = r#"
+  let imports = "use std::float;\n";
+  let body = r#"
 fn checked_div(a: i64, b: i64) -> (bool, i64) {
   if b == 0 {
     return (false, 0);
@@ -501,18 +460,13 @@ fn run_all() with(Console) {
   println("{ok1},{q1},{ok2},{q2},{f1},{s1},{f2},{s2}");
 }
 "#;
-    assert_dual_backend_zero_leak(
-        "early_ret_mixed",
-        imports,
-        body,
-        "true,5,false,0,3.5,v-3,-2.0,neg\n",
-    );
+  assert_dual_backend_zero_leak("early_ret_mixed", imports, body, "true,5,false,0,3.5,v-3,-2.0,neg\n");
 }
 
 #[test]
 fn disqualified_boundaries_still_work_with_zero_leaks() {
-    let imports = "use std::collections::vec;\n";
-    let body = r#"
+  let imports = "use std::collections::vec;\n";
+  let body = r#"
 fn addr_pair(x: i64) -> (i64, i64) {
   (x, x + 1)
 }
@@ -557,13 +511,13 @@ fn run_all() with(Console) {
   println("{a},{b},{op},{s},{t0},{t1},{t2}");
 }
 "#;
-    assert_dual_backend_zero_leak("disqualified_bounds", imports, body, "10,11,7,b:2,1,2,3\n");
+  assert_dual_backend_zero_leak("disqualified_bounds", imports, body, "10,11,7,b:2,1,2,3\n");
 }
 
 #[test]
 fn generalizes_to_3_and_4_tuples_and_handles_duplicate_and_unused_rc_slots() {
-    let imports = "use std::collections::vec;\n";
-    let body = r#"
+  let imports = "use std::collections::vec;\n";
+  let body = r#"
 fn make_3tuple(n: i64) -> (Vec[i32], String, f64) {
   let v: Vec[i32] = vec::repeat(n as i32, 3);
   (v, "s-{n}", (n as f64) * 1.5)
@@ -621,76 +575,63 @@ fn run_all() with(Console, Diverge) {
   );
 }
 "#;
-    assert_dual_backend_zero_leak(
-        "tuple3_4_rc_corners",
-        imports,
-        body,
-        "4,s-4,6.0|4,t-3,30,false|77,9,0,true|t-5,7|8,13,true|10,14|42,2,1,false\n",
-    );
+  assert_dual_backend_zero_leak(
+    "tuple3_4_rc_corners",
+    imports,
+    body,
+    "4,s-4,6.0|4,t-3,30,false|77,9,0,true|t-5,7|8,13,true|10,14|42,2,1,false\n",
+  );
 
-    let src = format!("{imports}\n{body}\nfn main() with(Console, Diverge) {{ run_all(); }}\n");
-    let ast = parse_source("tuple3_4_rc_corners.gob", &src).expect("parse ok");
-    let typed = check_program("tuple3_4_rc_corners.gob", &src, &ast).expect("typeck ok");
-    let mut ir = lower_program_raw(&typed);
-    optimize_pre_rc(
-        &mut ir,
-        &OptOptions {
-            inline: false,
-            ..OptOptions::default()
-        },
-    );
-    for (fname, expected_arity) in [
-        ("make_3tuple", 3usize),
-        ("make_4tuple", 4usize),
-        ("dup_rc_4tuple", 4usize),
-        ("rec_3tuple", 3usize),
-    ] {
-        let f = ir.functions.iter().find(|f| f.name == fname).expect(fname);
-        let tys = f
-            .ret_multi_types(&ir.structs)
-            .unwrap_or_else(|| panic!("{fname} must be unboxed"));
-        assert_eq!(tys.len(), expected_arity, "{fname} arity");
-    }
-    for boxed_name in ["make_5tuple", "make_4tuple_fnptr"] {
-        let f = ir
-            .functions
-            .iter()
-            .find(|f| f.name == boxed_name)
-            .expect(boxed_name);
-        assert!(
-            f.ret_multi_types(&ir.structs).is_none(),
-            "{boxed_name} must remain boxed"
-        );
-    }
+  let src = format!("{imports}\n{body}\nfn main() with(Console, Diverge) {{ run_all(); }}\n");
+  let ast = parse_source("tuple3_4_rc_corners.gob", &src).expect("parse ok");
+  let typed = check_program("tuple3_4_rc_corners.gob", &src, &ast).expect("typeck ok");
+  let mut ir = lower_program_raw(&typed);
+  optimize_pre_rc(
+    &mut ir,
+    &OptOptions {
+      inline: false,
+      ..OptOptions::default()
+    },
+  );
+  for (fname, expected_arity) in [
+    ("make_3tuple", 3usize),
+    ("make_4tuple", 4usize),
+    ("dup_rc_4tuple", 4usize),
+    ("rec_3tuple", 3usize),
+  ] {
+    let f = ir.functions.iter().find(|f| f.name == fname).expect(fname);
+    let tys = f.ret_multi_types(&ir.structs).unwrap_or_else(|| panic!("{fname} must be unboxed"));
+    assert_eq!(tys.len(), expected_arity, "{fname} arity");
+  }
+  for boxed_name in ["make_5tuple", "make_4tuple_fnptr"] {
+    let f = ir.functions.iter().find(|f| f.name == boxed_name).expect(boxed_name);
+    assert!(f.ret_multi_types(&ir.structs).is_none(), "{boxed_name} must remain boxed");
+  }
 
-    // Verify fannkuch_redux next_perm is unboxed end-to-end (IR, LLVM, zero alloc/free).
-    let fk_src = fs::read_to_string("bench/gob/fannkuch_redux.gob").expect("read fannkuch");
-    let fk_ast = parse_source("fannkuch_redux.gob", &fk_src).expect("parse ok");
-    let fk_typed = check_program("fannkuch_redux.gob", &fk_src, &fk_ast).expect("typeck ok");
-    let fk_ir = gobln::lower_program(&fk_typed);
-    let np = fk_ir
-        .functions
-        .iter()
-        .find(|f| f.name == "next_perm")
-        .expect("next_perm");
-    assert_eq!(
-        np.ret_multi_types(&fk_ir.structs).map(|v| v.len()),
-        Some(4),
-        "next_perm must unbox 4-tuple return"
-    );
-    let raw_ll = gobln::emit_llvm_ir(&fk_ir, gobln::EmitMode::Executable);
-    let opt_ll = gobln::optimize_llvm_ir(&raw_ll, gobln::OptLevel::O2).expect("opt O2 ok");
-    assert!(
-        raw_ll.contains("define internal fastcc { ptr, ptr, i64, i1 } @__gob_fn_1_next_perm("),
-        "next_perm raw LLVM signature must be internal fastcc 4-field aggregate"
-    );
-    assert!(
-        opt_ll.contains("define internal fastcc { ptr, ptr, i64, i1 } @__gob_fn_1_next_perm(")
-            || !opt_ll.contains("@__gob_fn_1_next_perm("),
-        "next_perm must either keep internal fastcc 4-field aggregate signature or be fully inlined"
-    );
-    assert!(
-        !opt_ll.contains("gob_alloc_uninit") && !opt_ll.contains("gob_free"),
-        "fannkuch_redux LLVM IR must have zero gob_alloc_uninit/gob_free after unboxing"
-    );
+  // Verify fannkuch_redux next_perm is unboxed end-to-end (IR, LLVM, zero alloc/free).
+  let fk_src = fs::read_to_string("bench/gob/fannkuch_redux.gob").expect("read fannkuch");
+  let fk_ast = parse_source("fannkuch_redux.gob", &fk_src).expect("parse ok");
+  let fk_typed = check_program("fannkuch_redux.gob", &fk_src, &fk_ast).expect("typeck ok");
+  let fk_ir = gobln::lower_program(&fk_typed);
+  let np = fk_ir.functions.iter().find(|f| f.name == "next_perm").expect("next_perm");
+  assert_eq!(
+    np.ret_multi_types(&fk_ir.structs).map(|v| v.len()),
+    Some(4),
+    "next_perm must unbox 4-tuple return"
+  );
+  let raw_ll = gobln::emit_llvm_ir(&fk_ir, gobln::EmitMode::Executable);
+  let opt_ll = gobln::optimize_llvm_ir(&raw_ll, gobln::OptLevel::O2).expect("opt O2 ok");
+  assert!(
+    raw_ll.contains("define internal fastcc { ptr, ptr, i64, i1 } @__gob_fn_1_next_perm("),
+    "next_perm raw LLVM signature must be internal fastcc 4-field aggregate"
+  );
+  assert!(
+    opt_ll.contains("define internal fastcc { ptr, ptr, i64, i1 } @__gob_fn_1_next_perm(")
+      || !opt_ll.contains("@__gob_fn_1_next_perm("),
+    "next_perm must either keep internal fastcc 4-field aggregate signature or be fully inlined"
+  );
+  assert!(
+    !opt_ll.contains("gob_alloc_uninit") && !opt_ll.contains("gob_free"),
+    "fannkuch_redux LLVM IR must have zero gob_alloc_uninit/gob_free after unboxing"
+  );
 }
