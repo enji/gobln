@@ -1,19 +1,19 @@
 # Combined SoA SIMD `var_b` (`0.5³ = 0.125` Scaling Fold Peephole) Report
 
-Date: `2027-01-03`  
-Host: `AMD Ryzen 5 5600G` (`znver3`, AVX2 + FMA)  
-Toolchain: LLVM `23.1.7`, `hyperfine --shell=none --warmup 3 --runs 7`  
+Date: `2027-01-03`\
+Host: `AMD Ryzen 5 5600G` (`znver3`, AVX2 + FMA)\
+Toolchain: LLVM `23.1.7`, `hyperfine --shell=none --warmup 3 --runs 7`\
 Artifacts: `/tmp/combined_soa_simd_var_b/`
 
 ## 1. Diff Summary
 
 Only the scoped compiler, test, and report files were modified (`M bench/binary_trees/rust.rs` was pre-existing and left untouched):
 
-| File | LOC Delta | Purpose |
-| --- | ---: | --- |
-| `crates/gobln-llvm/src/codegen.rs` | `+599 / -5` | Add `var_b_unscaled_rsqrt` / `var_b_scaled_dt_fma` state, `register_fn_var_b_folds(&mut self, ir_fn: &IrFunction)` pre-scan gated on `self.use_avx_fma_rsqrt_256`, omit `fmul y0, 0.5` at matched `RsqrtApprox` sites, fold `dt * 0.125` directly at matched `SimdFma` sites, and add positive/negative unit tests |
-| `tests/e2e_simd.rs` | `+114 / -0` | Add `f32x8_var_b_folded_pattern_native_cpu_edge_cases` (`--target-cpu native` vs. baseline execution parity covering `0.0`, negative, `== eps`, `< eps`, `NaN`, `dt == 0.01`, `dt == -0.0`, and dynamic `dt`) |
-| `bench/results/combined_soa_simd_var_b_20270103.md` | new file | This benchmark & verification report |
+| File                                                |   LOC Delta | Purpose                                                                                                                                                                                                                                                                                                            |
+| --------------------------------------------------- | ----------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `crates/gobln-llvm/src/codegen.rs`                  | `+599 / -5` | Add `var_b_unscaled_rsqrt` / `var_b_scaled_dt_fma` state, `register_fn_var_b_folds(&mut self, ir_fn: &IrFunction)` pre-scan gated on `self.use_avx_fma_rsqrt_256`, omit `fmul y0, 0.5` at matched `RsqrtApprox` sites, fold `dt * 0.125` directly at matched `SimdFma` sites, and add positive/negative unit tests |
+| `tests/e2e_simd.rs`                                 | `+114 / -0` | Add `f32x8_var_b_folded_pattern_native_cpu_edge_cases` (`--target-cpu native` vs. baseline execution parity covering `0.0`, negative, `== eps`, `< eps`, `NaN`, `dt == 0.01`, `dt == -0.0`, and dynamic `dt`)                                                                                                      |
+| `bench/results/combined_soa_simd_var_b_20270103.md` |    new file | This benchmark & verification report                                                                                                                                                                                                                                                                               |
 
 No changes were made to `gobln-ir`, `gobln-wasm`, `gobln-syntax`, `gobln-typeck`, `gobln-runtime`, `library/`, any `.gob` benchmark source, `Cargo.toml`, `Cargo.lock`, `.github/workflows/ci.yml`, or `bench/binary_trees/rust.rs`.
 
@@ -37,6 +37,7 @@ All commands ran offline with `env -u RUST_MIN_STACK`:
   - `e2e_simd`: **17 passed, 0 failed**
 
 `f32x8_var_b_scaling_fold_positive_and_negative_cases` verified all 18 cases on `Some("znver3")` (plus baseline `None`):
+
 - **Positive (folded, `5.000000e-01` omitted, `dt * 0.125` emitted at `@llvm.fma.v8f32`, `select <8 x i1>` before `y2`, validated through `O3 znver3`, unscaled `dt` DCE'd):** `Positive`, `FlippedCmp`, `CommutedMulAndFma`, `NegZeroDt` (preserves `-0.0` bit pattern).
 - **Negative (NOT folded — keeps `5.000000e-01` and does not emit scaled `dt`):** `ExtraUseYRaw`, `ExtraUseYSel`, `ExtraUseY2`, `ExtraUseY3`, `ExtraUseProd`, `NegZeroFalseArm` (`-0.0f32`), `NonZeroFalseArm` (`1.0f32`), `EpsTooSmall` (`1.0e-30f32`), `DynamicDt`, `SubnormalDt` (`1.0e-38f32`), `DifferentMaskR2`, `DoubleDefR2`, `CrossBlockUse`, `F32x4` (plus baseline `None` fallback to `fdiv arcp afn <8 x float>` with unscaled `dt`).
 
@@ -84,17 +85,18 @@ One unrolled slice (15 SIMD instructions; 4 slices = 60 SIMD insns + 4 loop-cont
 ### Default `x86-64` Fallback (`O3`, no `--target-cpu`)
 
 `gob_simd_default.ll` confirms clean fallback:
+
 - `llvm.x86.avx.rsqrt.ps.256` count: **0**
 - Line 357: `%t472.i = fdiv arcp afn <8 x float> splat (float 1.000000e+00), %t469.i`
 - Line 364: `%t495.i = call <8 x float> @llvm.fma.v8f32(<8 x float> %t491.i, <8 x float> splat (float f0x3C23D70A), <8 x float> %t459.i)` (unscaled `dt = 0.01f32`)
 
 ## 4. 3-Way Benchmark Table (`O3 + native`, 3 warmups, 7 runs)
 
-| Variant | Median | Mean | Min | Max | Stddev | Instructions | CPU Cycles | Cache Misses | Branch Misses |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `gob-full.gob` (current run) | `95.49 ms` | `95.63 ms` | `92.65 ms` | `99.40 ms` | `2.41 ms` | `1,122,021,330` | `398,414,867` | `1,578,090` | `10,324` |
-| `gob-simd.gob` (`var_a`, prior report) | `84.41 ms` | `83.97 ms` | `81.87 ms` | — | `1.66 ms` | `871,918,227` | `354,717,753` | `1,640,948` | `10,195` |
-| `gob-simd.gob` (`var_b`, new) | **`78.27 ms`** | **`78.83 ms`** | **`76.29 ms`** | `82.38 ms` | `2.20 ms` | **`821,914,226`** | **`330,091,273`** | `1,551,498` | `10,306` |
+| Variant                                |         Median |           Mean |            Min |        Max |    Stddev |      Instructions |        CPU Cycles | Cache Misses | Branch Misses |
+| -------------------------------------- | -------------: | -------------: | -------------: | ---------: | --------: | ----------------: | ----------------: | -----------: | ------------: |
+| `gob-full.gob` (current run)           |     `95.49 ms` |     `95.63 ms` |     `92.65 ms` | `99.40 ms` | `2.41 ms` |   `1,122,021,330` |     `398,414,867` |  `1,578,090` |      `10,324` |
+| `gob-simd.gob` (`var_a`, prior report) |     `84.41 ms` |     `83.97 ms` |     `81.87 ms` |          — | `1.66 ms` |     `871,918,227` |     `354,717,753` |  `1,640,948` |      `10,195` |
+| `gob-simd.gob` (`var_b`, new)          | **`78.27 ms`** | **`78.83 ms`** | **`76.29 ms`** | `82.38 ms` | `2.20 ms` | **`821,914,226`** | **`330,091,273`** |  `1,551,498` |      `10,306` |
 
 - **`var_b` vs. `var_a`:** `-6.14 ms` median (`-7.3%`), `-50,004,001` instructions (`-5.7%`), `-24,626,480` cycles (`-6.9%`).
 - **`var_b` vs. `gob-full.gob`:** `-17.22 ms` median (`-18.0%`), `-300,107,104` instructions (`-26.7%`), `-68,323,594` cycles (`-17.1%`).

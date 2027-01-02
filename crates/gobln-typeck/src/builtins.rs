@@ -478,11 +478,7 @@ pub const BUILTIN_FNS: &[BuiltinFnSpec] = &[
     "with_capacity[T](cap: usize) -> SoaVec[T]",
   ),
   spec("std::collections::soa", "len", "len[T](s: SoaVec[T]) -> usize"),
-  spec(
-    "std::collections::soa",
-    "push",
-    "push[T](s: SoaVec[T], val: T) -> SoaVec[T]",
-  ),
+  spec("std::collections::soa", "push", "push[T](s: SoaVec[T], val: T) -> SoaVec[T]"),
   spec(
     "std::collections::soa",
     "swap_remove",

@@ -1105,10 +1105,7 @@ fn main() with(Console) {
 }
 "#;
   let def_out = run_native("rsqrt4_var_a_def", src);
-  assert_eq!(
-    def_out,
-    "1.0 0.5 0.25 2.0\n0.0 0.0 0.0 0.0\n0.0 0.0 0.5 0.25"
-  );
+  assert_eq!(def_out, "1.0 0.5 0.25 2.0\n0.0 0.0 0.0 0.0\n0.0 0.0 0.5 0.25");
 
   let dir = fresh_temp_dir("rsqrt4_var_a_nat");
   let file = dir.join("main.gob");

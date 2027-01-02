@@ -390,9 +390,9 @@ impl<'a> LlvmEmitter<'a> {
     }
     if self.emitted_sse_rsqrt_128 {
       // `@llvm.fma.v4f32` is already declared once unconditionally in the module header.
-      self.out.push_str(
-        "declare <4 x float> @llvm.x86.sse.rsqrt.ps(<4 x float>) nounwind willreturn memory(none)\n",
-      );
+      self
+        .out
+        .push_str("declare <4 x float> @llvm.x86.sse.rsqrt.ps(<4 x float>) nounwind willreturn memory(none)\n");
     }
     self.out.push_str(TBAA_METADATA_DEFS);
     self.out.push_str(&self.alias_meta_defs);
@@ -1303,7 +1303,15 @@ declare i64 @gob_hob_wake(ptr, ptr)
       if !single_def(vec_l) {
         return None;
       }
-      let (_, IrInst::SimdSplat { val: sc, ty: IrType::F32x8, .. }) = def_site.get(&vec_l).copied()? else {
+      let (
+        _,
+        IrInst::SimdSplat {
+          val: sc,
+          ty: IrType::F32x8,
+          ..
+        },
+      ) = def_site.get(&vec_l).copied()?
+      else {
         return None;
       };
       let sc = *sc;
@@ -1328,9 +1336,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
         else {
           continue;
         };
-        if !single_def(cons_dst)
-          || self.var_b_scaled_dt_fma.contains_key(&cons_dst)
-        {
+        if !single_def(cons_dst) || self.var_b_scaled_dt_fma.contains_key(&cons_dst) {
           continue;
         }
         let Some((prod, dt_v, dt_is_a)) = (if resolve_splat_const_f32(b).is_some() {
@@ -1351,13 +1357,16 @@ declare i64 @gob_hob_wake(ptr, ptr)
         if !single_def(prod) || ref_counts.get(&prod).copied() != Some(1) {
           continue;
         }
-        let Some((prod_bi, IrInst::SimdBinOp {
-          op: gobln_ir::SimdBinOpKind::Mul,
-          lhs: p_l,
-          rhs: p_r,
-          ty: IrType::F32x8,
-          ..
-        })) = def_site.get(&prod).copied()
+        let Some((
+          prod_bi,
+          IrInst::SimdBinOp {
+            op: gobln_ir::SimdBinOpKind::Mul,
+            lhs: p_l,
+            rhs: p_r,
+            ty: IrType::F32x8,
+            ..
+          },
+        )) = def_site.get(&prod).copied()
         else {
           continue;
         };
@@ -1369,13 +1378,16 @@ declare i64 @gob_hob_wake(ptr, ptr)
           if !single_def(cand) || ref_counts.get(&cand).copied() != Some(1) {
             return None;
           }
-          let (y3_bi, IrInst::SimdBinOp {
-            op: gobln_ir::SimdBinOpKind::Mul,
-            lhs: y3_l,
-            rhs: y3_r,
-            ty: IrType::F32x8,
-            ..
-          }) = def_site.get(&cand).copied()?
+          let (
+            y3_bi,
+            IrInst::SimdBinOp {
+              op: gobln_ir::SimdBinOpKind::Mul,
+              lhs: y3_l,
+              rhs: y3_r,
+              ty: IrType::F32x8,
+              ..
+            },
+          ) = def_site.get(&cand).copied()?
           else {
             return None;
           };
@@ -1395,7 +1407,8 @@ declare i64 @gob_hob_wake(ptr, ptr)
               def_site.get(&y3_r).copied(),
               Some((_, IrInst::SimdBinOp { op: gobln_ir::SimdBinOpKind::Mul, lhs, rhs, ty: IrType::F32x8, .. }))
               if *lhs == *rhs && *lhs == y3_l
-            ) {
+            )
+          {
             (y3_r, y3_l)
           } else {
             return None;
@@ -1409,13 +1422,16 @@ declare i64 @gob_hob_wake(ptr, ptr)
           if !single_def(y_sel) || ref_counts.get(&y_sel).copied() != Some(3) {
             return None;
           }
-          let (sel_bi, IrInst::SimdSelect {
-            mask,
-            if_true: y_raw,
-            if_false: zero_v,
-            ty: IrType::F32x8,
-            ..
-          }) = def_site.get(&y_sel).copied()?
+          let (
+            sel_bi,
+            IrInst::SimdSelect {
+              mask,
+              if_true: y_raw,
+              if_false: zero_v,
+              ty: IrType::F32x8,
+              ..
+            },
+          ) = def_site.get(&y_sel).copied()?
           else {
             return None;
           };
@@ -1431,18 +1447,18 @@ declare i64 @gob_hob_wake(ptr, ptr)
             return None;
           }
           // `y_raw` must be single-def, single-use, in the same block, and not already matched.
-          if !single_def(y_raw)
-            || ref_counts.get(&y_raw).copied() != Some(1)
-            || self.var_b_unscaled_rsqrt.contains(&y_raw)
-          {
+          if !single_def(y_raw) || ref_counts.get(&y_raw).copied() != Some(1) || self.var_b_unscaled_rsqrt.contains(&y_raw) {
             return None;
           }
-          let (raw_bi, IrInst::SimdUnOp {
-            op: gobln_ir::SimdUnOpKind::RsqrtApprox,
-            val: r2,
-            ty: IrType::F32x8,
-            ..
-          }) = def_site.get(&y_raw).copied()?
+          let (
+            raw_bi,
+            IrInst::SimdUnOp {
+              op: gobln_ir::SimdUnOpKind::RsqrtApprox,
+              val: r2,
+              ty: IrType::F32x8,
+              ..
+            },
+          ) = def_site.get(&y_raw).copied()?
           else {
             return None;
           };
@@ -1454,13 +1470,16 @@ declare i64 @gob_hob_wake(ptr, ptr)
           if !single_def(mask) {
             return None;
           }
-          let (mask_bi, IrInst::SimdCmp {
-            op: cmp_op,
-            lhs: cmp_l,
-            rhs: cmp_r,
-            ty: IrType::F32x8,
-            ..
-          }) = def_site.get(&mask).copied()?
+          let (
+            mask_bi,
+            IrInst::SimdCmp {
+              op: cmp_op,
+              lhs: cmp_l,
+              rhs: cmp_r,
+              ty: IrType::F32x8,
+              ..
+            },
+          ) = def_site.get(&mask).copied()?
           else {
             return None;
           };
@@ -6977,10 +6996,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
               let s = self.tmp();
               let h = self.tmp();
               let t = self.tmp();
-              let _ = writeln!(
-                self.out,
-                "  {y0} = call <4 x float> @llvm.x86.sse.rsqrt.ps(<4 x float> {vv})"
-              );
+              let _ = writeln!(self.out, "  {y0} = call <4 x float> @llvm.x86.sse.rsqrt.ps(<4 x float> {vv})");
               let _ = writeln!(self.out, "  {y2} = fmul <4 x float> {y0}, {y0}");
               let _ = writeln!(self.out, "  {ny2} = fneg <4 x float> {y2}");
               let _ = writeln!(
@@ -10368,17 +10384,11 @@ int main(void) {
         for (label, module) in [("rsqrt_only", &m), ("rsqrt_plus_fma", &m_fma)] {
           let ll = emit_llvm_ir_with_cpu(module, EmitMode::Executable, Some(cpu));
           assert!(ll.contains("call <4 x float> @llvm.x86.sse.rsqrt.ps("), "{label} {cpu}");
-          assert!(
-            ll.contains("declare <4 x float> @llvm.x86.sse.rsqrt.ps("),
-            "{label} {cpu}"
-          );
+          assert!(ll.contains("declare <4 x float> @llvm.x86.sse.rsqrt.ps("), "{label} {cpu}");
           assert!(ll.contains("call <4 x float> @llvm.fma.v4f32("), "{label} {cpu}");
           assert!(!ll.contains("llvm.x86.avx.rsqrt.ps.256"), "{label} {cpu}");
           assert!(!ll.contains("fdiv arcp afn <4 x float>"), "{label} {cpu}");
-          let fma_decls = ll
-            .lines()
-            .filter(|l| l.starts_with("declare <4 x float> @llvm.fma.v4f32("))
-            .count();
+          let fma_decls = ll.lines().filter(|l| l.starts_with("declare <4 x float> @llvm.fma.v4f32(")).count();
           assert_eq!(fma_decls, 1, "{label} {cpu}: @llvm.fma.v4f32 must be declared once");
           let opt = crate::optimize_llvm_ir_with_cpu(&ll, crate::OptLevel::O3, Some(cpu))
             .unwrap_or_else(|e| panic!("O3 {cpu} {label} IR must validate: {e}"));
@@ -10432,26 +10442,14 @@ int main(void) {
     }
 
     let make_var_b_mod = |v: Variant| {
-      let vec_ty = if matches!(v, Variant::F32x4) {
-        IrType::F32x4
-      } else {
-        IrType::F32x8
-      };
-      let mask_ty = if matches!(v, Variant::F32x4) {
-        IrType::Boolx4
-      } else {
-        IrType::Boolx8
-      };
+      let vec_ty = if matches!(v, Variant::F32x4) { IrType::F32x4 } else { IrType::F32x8 };
+      let mask_ty = if matches!(v, Variant::F32x4) { IrType::Boolx4 } else { IrType::Boolx8 };
       let zero_val = match v {
         Variant::NegZeroFalseArm => -0.0f32,
         Variant::NonZeroFalseArm => 1.0f32,
         _ => 0.0f32,
       };
-      let eps_val = if matches!(v, Variant::EpsTooSmall) {
-        1.0e-30f32
-      } else {
-        1.0e-12f32
-      };
+      let eps_val = if matches!(v, Variant::EpsTooSmall) { 1.0e-30f32 } else { 1.0e-12f32 };
       let dt_val = match v {
         Variant::SubnormalDt => 1.0e-38f32,
         Variant::NegZeroDt => -0.0f32,
@@ -10469,24 +10467,24 @@ int main(void) {
       // 10: y_raw, 11: mask, 12: y_sel, 13: y2, 14: y3, 15: prod, 16: out
       // 17: extra_sink (optional)
       let mut locals = vec![
-        vec_ty, // 0: r2
-        vec_ty, // 1: other
-        vec_ty, // 2: acc
-        vec_ty, // 3: alt / dynamic dt
+        vec_ty,      // 0: r2
+        vec_ty,      // 1: other
+        vec_ty,      // 2: acc
+        vec_ty,      // 3: alt / dynamic dt
         IrType::F32, // 4
-        vec_ty, // 5
+        vec_ty,      // 5
         IrType::F32, // 6
-        vec_ty, // 7
+        vec_ty,      // 7
         IrType::F32, // 8
-        vec_ty, // 9
-        vec_ty, // 10: y_raw
-        mask_ty, // 11: mask
-        vec_ty, // 12: y_sel
-        vec_ty, // 13: y2
-        vec_ty, // 14: y3
-        vec_ty, // 15: prod
-        vec_ty, // 16: out
-        vec_ty, // 17: extra_sink
+        vec_ty,      // 9
+        vec_ty,      // 10: y_raw
+        mask_ty,     // 11: mask
+        vec_ty,      // 12: y_sel
+        vec_ty,      // 13: y2
+        vec_ty,      // 14: y3
+        vec_ty,      // 15: prod
+        vec_ty,      // 16: out
+        vec_ty,      // 17: extra_sink
       ];
       let _ = &mut locals;
 
@@ -10499,11 +10497,7 @@ int main(void) {
         Variant::FlippedCmp => LocalId(0),
         _ => LocalId(5),
       };
-      let mask_op = if matches!(v, Variant::FlippedCmp) {
-        gobln_ir::SimdCmpOp::Lt
-      } else {
-        gobln_ir::SimdCmpOp::Gt
-      };
+      let mask_op = if matches!(v, Variant::FlippedCmp) { gobln_ir::SimdCmpOp::Lt } else { gobln_ir::SimdCmpOp::Gt };
 
       let (y3_l, y3_r) = if matches!(v, Variant::CommutedMulAndFma) {
         (LocalId(12), LocalId(13))
@@ -10515,11 +10509,7 @@ int main(void) {
       } else {
         (LocalId(14), LocalId(1))
       };
-      let dt_local = if matches!(v, Variant::DynamicDt) {
-        LocalId(3)
-      } else {
-        LocalId(9)
-      };
+      let dt_local = if matches!(v, Variant::DynamicDt) { LocalId(3) } else { LocalId(9) };
       let (fma_a, fma_b) = if matches!(v, Variant::CommutedMulAndFma) {
         (dt_local, LocalId(15))
       } else {
@@ -10527,15 +10517,39 @@ int main(void) {
       };
 
       let mut insts = vec![
-        IrInst::ConstF32 { dst: LocalId(4), val: eps_val },
-        IrInst::SimdSplat { dst: LocalId(5), val: LocalId(4), ty: vec_ty },
-        IrInst::ConstF32 { dst: LocalId(6), val: zero_val },
-        IrInst::SimdSplat { dst: LocalId(7), val: LocalId(6), ty: vec_ty },
-        IrInst::ConstF32 { dst: LocalId(8), val: dt_val },
-        IrInst::SimdSplat { dst: LocalId(9), val: LocalId(8), ty: vec_ty },
+        IrInst::ConstF32 {
+          dst: LocalId(4),
+          val: eps_val,
+        },
+        IrInst::SimdSplat {
+          dst: LocalId(5),
+          val: LocalId(4),
+          ty: vec_ty,
+        },
+        IrInst::ConstF32 {
+          dst: LocalId(6),
+          val: zero_val,
+        },
+        IrInst::SimdSplat {
+          dst: LocalId(7),
+          val: LocalId(6),
+          ty: vec_ty,
+        },
+        IrInst::ConstF32 {
+          dst: LocalId(8),
+          val: dt_val,
+        },
+        IrInst::SimdSplat {
+          dst: LocalId(9),
+          val: LocalId(8),
+          ty: vec_ty,
+        },
       ];
       if matches!(v, Variant::DoubleDefR2) {
-        insts.push(IrInst::Copy { dst: LocalId(0), src: LocalId(3) });
+        insts.push(IrInst::Copy {
+          dst: LocalId(0),
+          src: LocalId(3),
+        });
       }
       insts.extend([
         IrInst::SimdUnOp {
@@ -10606,11 +10620,7 @@ int main(void) {
         });
       }
 
-      let ret_local = if extra_use.is_some() {
-        LocalId(17)
-      } else {
-        LocalId(16)
-      };
+      let ret_local = if extra_use.is_some() { LocalId(17) } else { LocalId(16) };
 
       let mut blocks = if matches!(v, Variant::CrossBlockUse) {
         vec![
@@ -10624,7 +10634,9 @@ int main(void) {
             id: BlockId(1),
             inst_locs: vec![],
             insts: vec![],
-            term: Terminator::Return { value: Some(LocalId(12)) },
+            term: Terminator::Return {
+              value: Some(LocalId(12)),
+            },
           },
         ]
       } else {
@@ -10688,8 +10700,8 @@ int main(void) {
         let sel_pos = ll.find("select <8 x i1>").expect("select must exist");
         let y2_pos = ll[sel_pos..].find("fmul <8 x float>").expect("y2 fmul must follow select");
         assert!(y2_pos > 0);
-        let opt = crate::optimize_llvm_ir_with_cpu(&ll, crate::OptLevel::O3, Some("znver3"))
-          .expect("O3 znver3 var_b IR must validate");
+        let opt =
+          crate::optimize_llvm_ir_with_cpu(&ll, crate::OptLevel::O3, Some("znver3")).expect("O3 znver3 var_b IR must validate");
         assert!(opt.contains("@llvm.x86.avx.rsqrt.ps.256"));
         assert!(
           !opt.contains(&unscaled_dt_hex),
