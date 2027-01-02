@@ -352,3 +352,26 @@ fn main() with(Console) {
 
   assert_eq!(run_native("range_i64_incl", src), "0 40 100 104 10 9223372036854775807");
 }
+
+#[test]
+fn pure_if_else_inside_fused_map_still_fuses() {
+  let src = r#"
+fn piecewise(start: i64, end: i64) -> i64 {
+  (start..=end).map(|i| {
+    if i % 2i64 == 0i64 { i * 2i64 } else { i + 10i64 }
+  }).sum()
+}
+
+fn main() with(Console) {
+  println("{piecewise(0i64, 4i64)}");
+}
+"#;
+  let ast = parse_source("piecewise.gob", src).expect("parse ok");
+  let typed = check_program("piecewise.gob", src, &ast).expect("typeck ok");
+  let ir = lower_program(&typed);
+  let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  assert!(raw_ll.contains("__gob_soa_fused_fold_"), "expected fused fold:\n{raw_ll}");
+
+  // 0->0, 1->11, 2->4, 3->13, 4->8 => 36
+  assert_eq!(run_native("piecewise", src), "36");
+}

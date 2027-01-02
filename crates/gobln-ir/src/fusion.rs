@@ -236,10 +236,79 @@ fn resolve_vec_local(
   builder.lower_expr(vec_expr)
 }
 
-fn block_insts_are_pure(hfb: &FnBuilder<'_>, bb: BlockId, start_idx: usize) -> bool {
-  for inst in &hfb.blocks[bb.0 as usize].insts[start_idx..] {
-    if effects::inst_local_effect_flags(inst).contains(FnEffectFlags::HAS_SIDE_EFFECT) {
+/// Verifies that every instruction and terminator inside the lowered closure region
+/// `[start_bb[start_idx..], ..., end_bb[..end_idx]]` is free of side effects and stays
+/// strictly within the region (no jumps before `start_bb`, no `Return`/`Trap`/`Unreachable`).
+fn region_insts_are_pure(
+  blocks: &[crate::ir::BasicBlock],
+  start_bb: BlockId,
+  start_idx: usize,
+  end_bb: BlockId,
+  end_idx: usize,
+) -> bool {
+  if start_bb == end_bb {
+    for inst in &blocks[start_bb.0 as usize].insts[start_idx..end_idx] {
+      if effects::inst_local_effect_flags(inst).contains(FnEffectFlags::HAS_SIDE_EFFECT) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  let mut visited: HashSet<u32> = HashSet::new();
+  let mut work: Vec<BlockId> = vec![start_bb];
+  while let Some(bb) = work.pop() {
+    if !visited.insert(bb.0) {
+      continue;
+    }
+    let Some(block) = blocks.get(bb.0 as usize) else {
       return false;
+    };
+    let first = if bb == start_bb { start_idx } else { 0 };
+    let last = if bb == end_bb { end_idx } else { block.insts.len() };
+    if first > last || last > block.insts.len() {
+      return false;
+    }
+    for inst in &block.insts[first..last] {
+      if effects::inst_local_effect_flags(inst).contains(FnEffectFlags::HAS_SIDE_EFFECT) {
+        return false;
+      }
+    }
+    if bb == end_bb {
+      continue; // `end_bb` is the open merge block; do not bleed past `end_idx`.
+    }
+    let check_push = |t: BlockId, work: &mut Vec<BlockId>| -> bool {
+      if t.0 < start_bb.0 || (t.0 as usize) >= blocks.len() {
+        return false;
+      }
+      work.push(t);
+      true
+    };
+    match &block.term {
+      Terminator::Jump { target } => {
+        if !check_push(*target, &mut work) {
+          return false;
+        }
+      }
+      Terminator::Branch { then_bb, else_bb, .. } => {
+        if !check_push(*then_bb, &mut work) || !check_push(*else_bb, &mut work) {
+          return false;
+        }
+      }
+      Terminator::Switch { cases, default, .. } => {
+        for &(_, t) in cases {
+          if !check_push(t, &mut work) {
+            return false;
+          }
+        }
+        if !check_push(*default, &mut work) {
+          return false;
+        }
+      }
+      Terminator::Return { .. }
+      | Terminator::ReturnMulti { .. }
+      | Terminator::Trap { .. }
+      | Terminator::Unreachable => return false,
     }
   }
   true
@@ -579,11 +648,12 @@ fn lower_fused_write(
   hfb.cur_bb = body_bb;
   let mut current_vals = emit_source_values(&mut hfb, idx, &source_slots, &col_params, &range_start_params);
 
-  let body_inst_start = hfb.blocks[body_bb.0 as usize].insts.len();
   for stage in &stages {
     let StreamStage::Map { body, .. } = stage else {
       return None;
     };
+    let stage_start_bb = hfb.cur_bb;
+    let stage_start_idx = hfb.blocks[stage_start_bb.0 as usize].insts.len();
     hfb.push_scope();
     for (pi, (pname, _)) in body.params.iter().enumerate() {
       if let Some(Some(v)) = current_vals.get(pi) {
@@ -592,10 +662,12 @@ fn lower_fused_write(
     }
     let res = hfb.lower_closure_block(&body.body);
     hfb.pop_scope();
+    let stage_end_bb = hfb.cur_bb;
+    let stage_end_idx = hfb.blocks[stage_end_bb.0 as usize].insts.len();
+    if !region_insts_are_pure(&hfb.blocks, stage_start_bb, stage_start_idx, stage_end_bb, stage_end_idx) {
+      return None;
+    }
     current_vals = vec![res];
-  }
-  if !block_insts_are_pure(&hfb, body_bb, body_inst_start) {
-    return None;
   }
 
   if sink_ty != IrType::Unit {
@@ -840,7 +912,6 @@ pub(crate) fn lower_soa_fold(
   hfb.cur_bb = body_bb;
   let mut current_vals = emit_source_values(&mut hfb, idx, &source_slots, &col_params, &range_start_params);
 
-  let mut purity_checks: Vec<(BlockId, usize)> = Vec::new();
   for stage in &stages {
     match stage {
       StreamStage::Map { body, .. } => {
@@ -854,7 +925,11 @@ pub(crate) fn lower_soa_fold(
         }
         let res = hfb.lower_closure_block(&body.body);
         hfb.pop_scope();
-        purity_checks.push((start_bb, start));
+        let end_bb = hfb.cur_bb;
+        let end_idx = hfb.blocks[end_bb.0 as usize].insts.len();
+        if !region_insts_are_pure(&hfb.blocks, start_bb, start, end_bb, end_idx) {
+          return None;
+        }
         current_vals = vec![res];
       }
       StreamStage::Filter { pred, .. } => {
@@ -868,7 +943,11 @@ pub(crate) fn lower_soa_fold(
         }
         let cond_opt = hfb.lower_closure_block(&pred.body);
         hfb.pop_scope();
-        purity_checks.push((start_bb, start));
+        let end_bb = hfb.cur_bb;
+        let end_idx = hfb.blocks[end_bb.0 as usize].insts.len();
+        if !region_insts_are_pure(&hfb.blocks, start_bb, start, end_bb, end_idx) {
+          return None;
+        }
         let cond = cond_opt.unwrap_or_else(|| {
           let b = hfb.new_local(IrType::Bool);
           hfb.emit(IrInst::ConstBool { dst: b, val: false });
@@ -899,6 +978,8 @@ pub(crate) fn lower_soa_fold(
   }
   let next_acc = hfb.lower_closure_block(&sink_step.body).unwrap_or(acc);
   hfb.pop_scope();
+  let step_end_bb = hfb.cur_bb;
+  let step_end_idx = hfb.blocks[step_end_bb.0 as usize].insts.len();
   // Attach `IrBinOp::FaddReassoc` strictly to the single accumulator reduction `fadd`
   // inside the `.sum_reassoc()` fold step — never to any map, filter, or fma instruction.
   if sink_reassoc && matches!(sink_acc_ty, IrType::F32 | IrType::F64) {
@@ -911,12 +992,8 @@ pub(crate) fn lower_soa_fold(
       }
     }
   }
-  purity_checks.push((step_start_bb, step_start));
-
-  for (bb, start) in purity_checks {
-    if !block_insts_are_pure(&hfb, bb, start) {
-      return None;
-    }
+  if !region_insts_are_pure(&hfb.blocks, step_start_bb, step_start, step_end_bb, step_end_idx) {
+    return None;
   }
 
   hfb.emit(IrInst::Copy { dst: acc, src: next_acc });
@@ -965,4 +1042,110 @@ pub(crate) fn lower_soa_fold(
     reassoc: sink_reassoc,
   });
   Some(dst)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::ir::BasicBlock;
+
+  fn make_bb(id: u32, insts: Vec<IrInst>, term: Terminator) -> BasicBlock {
+    BasicBlock {
+      id: BlockId(id),
+      inst_locs: vec![None; insts.len()],
+      insts,
+      term,
+    }
+  }
+
+  fn impure_inst() -> IrInst {
+    IrInst::ExternCall {
+      dst: None,
+      extern_idx: 0,
+      args: vec![],
+    }
+  }
+
+  #[test]
+  fn region_purity_accepts_pure_single_and_multiblock_if_else() {
+    let pure_add = IrInst::ConstI64 { dst: LocalId(1), val: 42 };
+    // Single-block pure with an impure instruction strictly after `end_idx` (must not bleed).
+    let single = vec![make_bb(
+      0,
+      vec![pure_add.clone(), impure_inst()],
+      Terminator::Return { value: None },
+    )];
+    assert!(region_insts_are_pure(&single, BlockId(0), 0, BlockId(0), 1));
+    assert!(!region_insts_are_pure(&single, BlockId(0), 0, BlockId(0), 2));
+
+    // Multi-block if/else diamond with pure branches and impure instruction after merge `end_idx`.
+    let diamond = vec![
+      make_bb(
+        0,
+        vec![pure_add.clone()],
+        Terminator::Branch {
+          cond: LocalId(0),
+          then_bb: BlockId(1),
+          else_bb: BlockId(2),
+        },
+      ),
+      make_bb(1, vec![pure_add.clone()], Terminator::Jump { target: BlockId(3) }),
+      make_bb(2, vec![pure_add.clone()], Terminator::Jump { target: BlockId(3) }),
+      make_bb(3, vec![pure_add, impure_inst()], Terminator::Return { value: None }),
+    ];
+    assert!(region_insts_are_pure(&diamond, BlockId(0), 0, BlockId(3), 1));
+    assert!(!region_insts_are_pure(&diamond, BlockId(0), 0, BlockId(3), 2));
+  }
+
+  #[test]
+  fn region_purity_rejects_impure_then_or_else_branch_and_return_term() {
+    let pure = IrInst::ConstI64 { dst: LocalId(1), val: 1 };
+    let bad_then = vec![
+      make_bb(
+        0,
+        vec![],
+        Terminator::Branch {
+          cond: LocalId(0),
+          then_bb: BlockId(1),
+          else_bb: BlockId(2),
+        },
+      ),
+      make_bb(1, vec![impure_inst()], Terminator::Jump { target: BlockId(3) }),
+      make_bb(2, vec![pure.clone()], Terminator::Jump { target: BlockId(3) }),
+      make_bb(3, vec![], Terminator::Return { value: None }),
+    ];
+    assert!(!region_insts_are_pure(&bad_then, BlockId(0), 0, BlockId(3), 0));
+
+    let bad_else = vec![
+      make_bb(
+        0,
+        vec![],
+        Terminator::Branch {
+          cond: LocalId(0),
+          then_bb: BlockId(1),
+          else_bb: BlockId(2),
+        },
+      ),
+      make_bb(1, vec![pure.clone()], Terminator::Jump { target: BlockId(3) }),
+      make_bb(2, vec![impure_inst()], Terminator::Jump { target: BlockId(3) }),
+      make_bb(3, vec![], Terminator::Return { value: None }),
+    ];
+    assert!(!region_insts_are_pure(&bad_else, BlockId(0), 0, BlockId(3), 0));
+
+    let bad_ret = vec![
+      make_bb(
+        0,
+        vec![],
+        Terminator::Branch {
+          cond: LocalId(0),
+          then_bb: BlockId(1),
+          else_bb: BlockId(2),
+        },
+      ),
+      make_bb(1, vec![pure.clone()], Terminator::Return { value: Some(LocalId(1)) }),
+      make_bb(2, vec![pure], Terminator::Jump { target: BlockId(3) }),
+      make_bb(3, vec![], Terminator::Return { value: None }),
+    ];
+    assert!(!region_insts_are_pure(&bad_ret, BlockId(0), 0, BlockId(3), 0));
+  }
 }
