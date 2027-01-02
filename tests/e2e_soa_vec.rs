@@ -880,7 +880,9 @@ fn soa_vec_fused_int_sum_vectorizes_under_o3_native() {
 type Item = (a: i64, b: i64);
 
 fn sum_items(s: SoaVec[Item]) -> i64 {
-  s.a.zip(s.b).map(|a, b| a + b).sum()
+  // Signed `.sum()` emits checked overflow traps (blocking loop-vectorize); use `.fold` for
+  // wrapping `i64` reduction vectorization.
+  s.a.zip(s.b).map(|a, b| a + b).fold(0i64, |acc, v| acc + v)
 }
 
 fn main() with(Console) {

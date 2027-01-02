@@ -14784,6 +14784,7 @@ impl<'a> TypeChecker<'a> {
         step: Box::new(typed_lam),
         captures,
         reassoc: false,
+        checked_signed_sum: false,
       },
       ty: acc_ty,
       span,
@@ -14935,6 +14936,7 @@ impl<'a> TypeChecker<'a> {
       },
       span,
     };
+    let checked_signed_sum = !reassoc && matches!(elem_ty, Ty::I32 | Ty::I64);
     TypedExpr {
       kind: TypedExprKind::SoaFold {
         stream: Box::new(stream),
@@ -14942,6 +14944,7 @@ impl<'a> TypeChecker<'a> {
         step: Box::new(step),
         captures: Vec::new(),
         reassoc,
+        checked_signed_sum,
       },
       ty: elem_ty,
       span,

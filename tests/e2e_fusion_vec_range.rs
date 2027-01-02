@@ -174,8 +174,26 @@ fn main() with(Console) {
   let sig = fn_body.lines().next().expect("sig");
   assert!(sig.contains("internal fastcc"), "{sig}");
   assert!(!sig.contains("ptr"), "Range-only fold takes no pointer params:\n{sig}");
-  assert!(fn_body.contains("phi i64"), "{fn_body}");
+  assert!(
+    fn_body.contains("call void @llvm.trap()"),
+    "signed i64 range sum must emit overflow trap:\n{fn_body}"
+  );
   assert!(fn_body.contains("add nuw i64"), "{fn_body}");
+  // Checked signed `i64` sum splits the loop body (so raw IR uses allocas + `@llvm.trap()`),
+  // and `mem2reg` lifts the accumulator and induction variable directly to `phi i64`.
+  let mut opt_cmd = Command::new("opt")
+    .args(["-passes=mem2reg", "-S", "-"])
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped())
+    .spawn()
+    .expect("spawn opt -passes=mem2reg");
+  std::io::Write::write_all(opt_cmd.stdin.as_mut().unwrap(), raw_ll.as_bytes()).expect("write raw_ll");
+  drop(opt_cmd.stdin.take());
+  let opt_out = opt_cmd.wait_with_output().expect("opt output");
+  assert!(opt_out.status.success(), "opt -passes=mem2reg failed");
+  let opt_ll = String::from_utf8(opt_out.stdout).expect("utf8 opt ll");
+  let opt_fn_body = extract_fn(&opt_ll, "__gob_soa_fused_fold_");
+  assert!(opt_fn_body.contains("phi i64"), "{opt_fn_body}");
 
   // 0^2+..+9^2 = 285; 2^2+3^2+4^2 = 4+9+16 = 29; empty = 0
   assert_eq!(run_native("range_sum", src), "285 29 0 0");

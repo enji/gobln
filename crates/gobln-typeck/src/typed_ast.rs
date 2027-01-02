@@ -811,6 +811,9 @@ pub enum TypedExprKind {
     /// `true` only for opt-in `.sum_reassoc()` (attaches LLVM `reassoc` solely to the
     /// reduction accumulator `fadd`). Always `false` for `.sum()` and `.fold()`.
     reassoc: bool,
+    /// `true` only for compiler-synthesized signed integer (`i32` / `i64`) `.sum()` sinks,
+    /// so `SoaFusedFold` emits `emit_checked_signed_add` instead of wrapping `IrBinOp::Add`.
+    checked_signed_sum: bool,
   },
   /// `Failed.raise(err)` raises `Failed[E]` (lowered to zero-cost early return).
   FailedRaise {

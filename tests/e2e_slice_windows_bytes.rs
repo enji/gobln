@@ -409,6 +409,18 @@ fn main() with(Console) {
     "fn main() { let xs: Vec[i64] = [9223372036854775807, 1]; let _ = xs.sum(); }",
   );
   assert_traps_on_both_targets(
+    "sum_i64_neg_ov",
+    "fn main() { let xs: Vec[i64] = [-9223372036854775808, -1]; let _ = xs.sum(); }",
+  );
+  assert_traps_on_both_targets(
+    "sum_i32_ov",
+    "fn main() { let xs: Vec[i32] = [2147483647i32, 1i32]; let _ = xs.sum(); }",
+  );
+  assert_traps_on_both_targets(
+    "sum_i64_fused_filter_ov",
+    "fn main() { let xs: Vec[i64] = [9223372036854775807, 1]; let _ = xs.filter(|x| x > 0).sum(); }",
+  );
+  assert_traps_on_both_targets(
     "prod_i64_ov",
     "fn main() { let xs: Vec[i64] = [3037000500, 3037000500]; let _ = xs.product(); }",
   );

@@ -794,6 +794,7 @@ pub(crate) fn lower_soa_fold(
   step_lam: &TypedLambda,
   step_captures: &[(String, Ty)],
   reassoc: bool,
+  checked_signed_sum: bool,
 ) -> Option<LocalId> {
   let mut vec_locals: HashMap<String, LocalId> = HashMap::new();
   let init = builder.lower_expr(init_expr)?;
@@ -1026,36 +1027,48 @@ pub(crate) fn lower_soa_fold(
     }
   }
 
-  let step_start_bb = hfb.cur_bb;
-  let step_start = hfb.blocks[step_start_bb.0 as usize].insts.len();
-  hfb.push_scope();
-  if let Some((acc_name, _)) = sink_step.params.first() {
-    hfb.bind_var(acc_name.clone(), acc);
-  }
-  if let Some((elem_name, _)) = sink_step.params.get(1)
-    && let Some(Some(elem_v)) = current_vals.first()
-  {
-    hfb.bind_var(elem_name.clone(), *elem_v);
-  }
-  let next_acc = hfb.lower_closure_block(&sink_step.body).unwrap_or(acc);
-  hfb.pop_scope();
-  let step_end_bb = hfb.cur_bb;
-  let step_end_idx = hfb.blocks[step_end_bb.0 as usize].insts.len();
-  // Attach `IrBinOp::FaddReassoc` strictly to the single accumulator reduction `fadd`
-  // inside the `.sum_reassoc()` fold step — never to any map, filter, or fma instruction.
-  if sink_reassoc && matches!(sink_acc_ty, IrType::F32 | IrType::F64) {
-    for inst in &mut hfb.blocks[step_start_bb.0 as usize].insts[step_start..] {
-      if let IrInst::BinOp { op, operand_ty, .. } = inst
-        && *op == IrBinOp::Add
-        && *operand_ty == sink_acc_ty
-      {
-        *op = IrBinOp::FaddReassoc;
+  let use_checked_signed_add = checked_signed_sum && matches!(sink_acc_ty, IrType::I32 | IrType::I64);
+  let next_acc = if use_checked_signed_add {
+    // Compiler-synthesized signed integer `.sum()` step: emit explicit checked overflow
+    // trap (leaving `hfb.cur_bb` at the non-trapping `ok_bb`) without relaxing
+    // `region_insts_are_pure` for user-provided closures.
+    let elem_v = current_vals.first().and_then(|v| *v).unwrap_or(acc);
+    let dst = hfb.new_local(sink_acc_ty);
+    hfb.emit_checked_signed_add(sink_acc_ty, dst, acc, elem_v);
+    dst
+  } else {
+    let step_start_bb = hfb.cur_bb;
+    let step_start = hfb.blocks[step_start_bb.0 as usize].insts.len();
+    hfb.push_scope();
+    if let Some((acc_name, _)) = sink_step.params.first() {
+      hfb.bind_var(acc_name.clone(), acc);
+    }
+    if let Some((elem_name, _)) = sink_step.params.get(1)
+      && let Some(Some(elem_v)) = current_vals.first()
+    {
+      hfb.bind_var(elem_name.clone(), *elem_v);
+    }
+    let next_acc = hfb.lower_closure_block(&sink_step.body).unwrap_or(acc);
+    hfb.pop_scope();
+    let step_end_bb = hfb.cur_bb;
+    let step_end_idx = hfb.blocks[step_end_bb.0 as usize].insts.len();
+    // Attach `IrBinOp::FaddReassoc` strictly to the single accumulator reduction `fadd`
+    // inside the `.sum_reassoc()` fold step — never to any map, filter, or fma instruction.
+    if sink_reassoc && matches!(sink_acc_ty, IrType::F32 | IrType::F64) {
+      for inst in &mut hfb.blocks[step_start_bb.0 as usize].insts[step_start..] {
+        if let IrInst::BinOp { op, operand_ty, .. } = inst
+          && *op == IrBinOp::Add
+          && *operand_ty == sink_acc_ty
+        {
+          *op = IrBinOp::FaddReassoc;
+        }
       }
     }
-  }
-  if !region_insts_are_pure(&hfb.blocks, step_start_bb, step_start, step_end_bb, step_end_idx) {
-    return None;
-  }
+    if !region_insts_are_pure(&hfb.blocks, step_start_bb, step_start, step_end_bb, step_end_idx) {
+      return None;
+    }
+    next_acc
+  };
 
   hfb.emit(IrInst::Copy { dst: acc, src: next_acc });
   if let Some(lbb) = latch_bb {
@@ -1085,7 +1098,7 @@ pub(crate) fn lower_soa_fold(
     ret_type: sink_acc_ty,
     locals,
     blocks,
-    effects: FnEffectFlags::empty(),
+    effects: if use_checked_signed_add { FnEffectFlags::MAY_TRAP } else { FnEffectFlags::empty() },
   };
   builder.push_extra_function(hfn);
 

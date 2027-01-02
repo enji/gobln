@@ -4684,7 +4684,7 @@ impl<'m> FnBuilder<'m> {
     dst
   }
 
-  fn emit_checked_signed_add(&mut self, ty: IrType, dst: LocalId, lhs: LocalId, rhs: LocalId) {
+  pub(crate) fn emit_checked_signed_add(&mut self, ty: IrType, dst: LocalId, lhs: LocalId, rhs: LocalId) {
     let zero = self.emit_int_const(ty, 0);
     let max_v = self.emit_int_const(ty, if ty == IrType::I32 { i32::MAX as i64 } else { i64::MAX });
     let min_v = self.emit_int_const(ty, if ty == IrType::I32 { i32::MIN as i64 } else { i64::MIN });
@@ -7459,7 +7459,8 @@ impl<'m> FnBuilder<'m> {
         step,
         captures,
         reassoc,
-      } => crate::fusion::lower_soa_fold(self, stream, init, step, captures, *reassoc),
+        checked_signed_sum,
+      } => crate::fusion::lower_soa_fold(self, stream, init, step, captures, *reassoc, *checked_signed_sum),
       TypedExprKind::Traversal(trav) => self.lower_traversal(expr, trav, &expr.ty, ir_ty),
       TypedExprKind::FieldAccess {
         base,
