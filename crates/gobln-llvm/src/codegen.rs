@@ -156,6 +156,8 @@ struct LlvmEmitter<'a> {
   use_avx_fma_rsqrt_256: bool,
   /// Set when `@llvm.x86.avx.rsqrt.ps.256` is actually emitted so baseline IR stays clean.
   emitted_avx_rsqrt_256: bool,
+  /// Set when `@llvm.x86.sse.rsqrt.ps` is actually emitted so baseline IR stays clean.
+  emitted_sse_rsqrt_128: bool,
   /// Matched `var_b` `SimdUnOp::RsqrtApprox` destination locals that omit `fmul y0, 0.5`.
   var_b_unscaled_rsqrt: HashSet<LocalId>,
   /// Matched `var_b` `SimdFma` consumer destination locals -> `(dt_is_a, dt * 0.125f32)`.
@@ -299,6 +301,7 @@ impl<'a> LlvmEmitter<'a> {
       soa_alias_list_cache: HashMap::new(),
       use_avx_fma_rsqrt_256: has_x86_64_avx_fma(target_cpu),
       emitted_avx_rsqrt_256: false,
+      emitted_sse_rsqrt_128: false,
       var_b_unscaled_rsqrt: HashSet::new(),
       var_b_scaled_dt_fma: HashMap::new(),
     }
@@ -383,6 +386,12 @@ impl<'a> LlvmEmitter<'a> {
       self.out.push_str(
         "declare <8 x float> @llvm.x86.avx.rsqrt.ps.256(<8 x float>) nounwind willreturn memory(none)\n\
          declare <8 x float> @llvm.fma.v8f32(<8 x float>, <8 x float>, <8 x float>) nounwind willreturn memory(none)\n",
+      );
+    }
+    if self.emitted_sse_rsqrt_128 {
+      // `@llvm.fma.v4f32` is already declared once unconditionally in the module header.
+      self.out.push_str(
+        "declare <4 x float> @llvm.x86.sse.rsqrt.ps(<4 x float>) nounwind willreturn memory(none)\n",
       );
     }
     self.out.push_str(TBAA_METADATA_DEFS);
@@ -6956,6 +6965,31 @@ declare i64 @gob_hob_wake(ptr, ptr)
                 let _ = writeln!(self.out, "  {t} = fmul <8 x float> {h}, {s}");
               }
               self.store_local(ir_fn, *dst, &t);
+            } else if *ty == IrType::F32x4 && self.use_avx_fma_rsqrt_256 {
+              // AVX+FMA `var_a` for `f32x4`: @llvm.x86.sse.rsqrt.ps + 1 FMA-fused Newton-Raphson step.
+              // Lowers to VEX-encoded `vrsqrtps xmm` + `vfnmadd* xmm` with no AVX-SSE penalty.
+              // Note: for `x == 0.0`, `vrsqrtps(0.0) = +Inf` so NR1 produces `NaN`; callers that
+              // guard `r2 > eps` mask non-positive/NaN lanes to `+0.0`.
+              self.emitted_sse_rsqrt_128 = true;
+              let y0 = self.tmp();
+              let y2 = self.tmp();
+              let ny2 = self.tmp();
+              let s = self.tmp();
+              let h = self.tmp();
+              let t = self.tmp();
+              let _ = writeln!(
+                self.out,
+                "  {y0} = call <4 x float> @llvm.x86.sse.rsqrt.ps(<4 x float> {vv})"
+              );
+              let _ = writeln!(self.out, "  {y2} = fmul <4 x float> {y0}, {y0}");
+              let _ = writeln!(self.out, "  {ny2} = fneg <4 x float> {y2}");
+              let _ = writeln!(
+                self.out,
+                "  {s} = call <4 x float> @llvm.fma.v4f32(<4 x float> {ny2}, <4 x float> {vv}, <4 x float> splat (float 3.000000e+00))"
+              );
+              let _ = writeln!(self.out, "  {h} = fmul <4 x float> {y0}, splat (float 5.000000e-01)");
+              let _ = writeln!(self.out, "  {t} = fmul <4 x float> {h}, {s}");
+              self.store_local(ir_fn, *dst, &t);
             } else {
               let sq = self.tmp();
               let one0 = self.tmp();
@@ -10258,12 +10292,118 @@ int main(void) {
       );
     }
 
-    // f32x4 stays unchanged even on AVX+FMA CPUs.
+    // f32x4 does not emit the 256-bit AVX intrinsic; on AVX+FMA CPUs it uses the 128-bit intrinsic,
+    // and on baseline x86-64 it keeps `fdiv arcp afn <4 x float>`.
     let m4 = make_mod(IrType::F32x4);
     let ll4 = emit_llvm_ir_with_cpu(&m4, EmitMode::Executable, Some("znver3"));
     assert!(!ll4.contains("llvm.x86.avx.rsqrt.ps.256"));
     if is_x86_64_target() {
-      assert!(ll4.contains("fdiv arcp afn <4 x float>"));
+      assert!(ll4.contains("call <4 x float> @llvm.x86.sse.rsqrt.ps("));
+      assert!(!ll4.contains("fdiv arcp afn <4 x float>"));
+    }
+    let ll4_base = emit_llvm_ir_with_cpu(&m4, EmitMode::Executable, None);
+    assert!(!ll4_base.contains("llvm.x86.sse.rsqrt.ps"));
+    if is_x86_64_target() {
+      assert!(ll4_base.contains("fdiv arcp afn <4 x float>"));
+    }
+  }
+
+  #[test]
+  fn f32x4_rsqrt_approx_uses_avx_fma_var_a_and_falls_back_on_baseline() {
+    let make_mod = |with_fma: bool| {
+      let mut insts = vec![IrInst::SimdUnOp {
+        dst: LocalId(1),
+        op: gobln_ir::SimdUnOpKind::RsqrtApprox,
+        val: LocalId(0),
+        ty: IrType::F32x4,
+      }];
+      let mut locals = vec![IrType::F32x4, IrType::F32x4];
+      let ret = if with_fma {
+        locals.push(IrType::F32x4);
+        insts.push(IrInst::SimdFma {
+          dst: LocalId(2),
+          a: LocalId(1),
+          b: LocalId(0),
+          c: LocalId(1),
+          ty: IrType::F32x4,
+        });
+        LocalId(2)
+      } else {
+        LocalId(1)
+      };
+      IrModule {
+        module_name: None,
+        source_locs: vec![],
+        structs: vec![],
+        enums: vec![],
+        inline_arrays: vec![],
+        dicts: vec![],
+        extern_fns: vec![],
+        strings: vec![],
+        functions: vec![IrFunction {
+          id: FuncId(0),
+          name: "rsqrt4_test".to_string(),
+          params: vec![(LocalId(0), IrType::F32x4, gobln_ir::Ownership::Owned)],
+          ret_type: IrType::F32x4,
+          locals,
+          blocks: vec![BasicBlock {
+            id: BlockId(0),
+            inst_locs: vec![None; insts.len()],
+            insts,
+            term: Terminator::Return { value: Some(ret) },
+          }],
+          effects: gobln_ir::FnEffectFlags::empty(),
+        }],
+        entry_func: Some(FuncId(0)),
+        exports: vec![],
+        tests: vec![],
+        required_runtime_features: Default::default(),
+      }
+    };
+
+    let m = make_mod(false);
+    let m_fma = make_mod(true);
+    if is_x86_64_target() {
+      for cpu in ["znver3", "x86-64-v3"] {
+        for (label, module) in [("rsqrt_only", &m), ("rsqrt_plus_fma", &m_fma)] {
+          let ll = emit_llvm_ir_with_cpu(module, EmitMode::Executable, Some(cpu));
+          assert!(ll.contains("call <4 x float> @llvm.x86.sse.rsqrt.ps("), "{label} {cpu}");
+          assert!(
+            ll.contains("declare <4 x float> @llvm.x86.sse.rsqrt.ps("),
+            "{label} {cpu}"
+          );
+          assert!(ll.contains("call <4 x float> @llvm.fma.v4f32("), "{label} {cpu}");
+          assert!(!ll.contains("llvm.x86.avx.rsqrt.ps.256"), "{label} {cpu}");
+          assert!(!ll.contains("fdiv arcp afn <4 x float>"), "{label} {cpu}");
+          let fma_decls = ll
+            .lines()
+            .filter(|l| l.starts_with("declare <4 x float> @llvm.fma.v4f32("))
+            .count();
+          assert_eq!(fma_decls, 1, "{label} {cpu}: @llvm.fma.v4f32 must be declared once");
+          let opt = crate::optimize_llvm_ir_with_cpu(&ll, crate::OptLevel::O3, Some(cpu))
+            .unwrap_or_else(|e| panic!("O3 {cpu} {label} IR must validate: {e}"));
+          assert!(opt.contains("@llvm.x86.sse.rsqrt.ps"), "{label} {cpu}");
+        }
+      }
+    }
+
+    // Default / baseline x86-64 (None): emits fallback `fdiv arcp afn`, zero SSE intrinsic.
+    let base_ll = emit_llvm_ir_with_cpu(&m, EmitMode::Executable, None);
+    assert!(!base_ll.contains("llvm.x86.sse.rsqrt.ps"));
+    if is_x86_64_target() {
+      assert!(base_ll.contains("fdiv arcp afn <4 x float>"));
+    }
+
+    // Conservative fallback for baseline, AVX-only (no FMA), and unknown CPU names.
+    for cpu in ["x86-64", "x86-64-v2", "sandybridge", "ivybridge", "unknown-future-cpu"] {
+      let ll = emit_llvm_ir_with_cpu(&m, EmitMode::Executable, Some(cpu));
+      assert!(
+        !ll.contains("llvm.x86.sse.rsqrt.ps"),
+        "cpu={cpu} must not emit AVX+FMA f32x4 rsqrt"
+      );
+      if is_x86_64_target() {
+        assert!(ll.contains("fdiv arcp afn <4 x float>"), "cpu={cpu} must fall back");
+      }
     }
   }
 
@@ -10595,7 +10735,11 @@ int main(void) {
         let ll = emit_llvm_ir_with_cpu(&make_var_b_mod(neg), EmitMode::Executable, Some("znver3"));
         if matches!(neg, Variant::F32x4) {
           assert!(!ll.contains("llvm.x86.avx.rsqrt.ps.256"));
-          assert!(ll.contains("fdiv arcp afn <4 x float>"));
+          assert!(ll.contains("call <4 x float> @llvm.x86.sse.rsqrt.ps("));
+          assert!(
+            ll.contains("splat (float 5.000000e-01)"),
+            "f32x4 must not fold var_b (keeps 0.5 scale):\n{ll}"
+          );
         } else {
           assert!(
             ll.contains("splat (float 5.000000e-01)"),

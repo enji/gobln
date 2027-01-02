@@ -1084,3 +1084,70 @@ fn main() with(Console) {
   assert_eq!(def_lines[1], "1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0");
   assert_eq!(nat_lines[2], nat_lines[0]);
 }
+
+#[test]
+fn f32x4_rsqrt_approx_native_cpu_and_baseline_masked_edge_cases() {
+  let src = r#"
+fn main() with(Console) {
+  let eps = f32x4::splat(0.0001f32);
+  let z = f32x4::splat(0.0f32);
+  let nan = 0.0f32 / 0.0f32;
+  let neg_zero = -0.0f32;
+  let r_pos = f32x4::new(1.0f32, 4.0f32, 16.0f32, 0.25f32);
+  let inv = r_pos.rsqrt_approx();
+  let r_edge_a = f32x4::new(0.0f32, neg_zero, -1.0f32, nan);
+  let r_edge_b = f32x4::new(0.0001f32, 0.00001f32, 4.0f32, 16.0f32);
+  let ga = f32x4::select(r_edge_a.gt(eps), r_edge_a.rsqrt_approx(), z);
+  let gb = f32x4::select(r_edge_b.gt(eps), r_edge_b.rsqrt_approx(), z);
+  println("{inv.lane(0)} {inv.lane(1)} {inv.lane(2)} {inv.lane(3)}");
+  println("{ga.lane(0)} {ga.lane(1)} {ga.lane(2)} {ga.lane(3)}");
+  println("{gb.lane(0)} {gb.lane(1)} {gb.lane(2)} {gb.lane(3)}");
+}
+"#;
+  let def_out = run_native("rsqrt4_var_a_def", src);
+  assert_eq!(
+    def_out,
+    "1.0 0.5 0.25 2.0\n0.0 0.0 0.0 0.0\n0.0 0.0 0.5 0.25"
+  );
+
+  let dir = fresh_temp_dir("rsqrt4_var_a_nat");
+  let file = dir.join("main.gob");
+  let bin = dir.join("main_bin");
+  std::fs::write(&file, src).expect("write src");
+  let b = Command::new(gob_bin())
+    .args([
+      "build",
+      "--target",
+      "native",
+      "--opt-level",
+      "O3",
+      "--target-cpu",
+      "native",
+      file.to_str().unwrap(),
+      "-o",
+      bin.to_str().unwrap(),
+    ])
+    .output()
+    .expect("build native");
+  assert!(
+    b.status.success(),
+    "gob build failed:\n{}",
+    String::from_utf8_lossy(&b.stderr)
+  );
+  let run = Command::new(&bin).output().expect("run native");
+  let _ = std::fs::remove_dir_all(&dir);
+  assert!(run.status.success(), "native binary failed");
+  let nat_out = String::from_utf8_lossy(&run.stdout).trim().to_string();
+  let lines: Vec<&str> = nat_out.lines().collect();
+  assert_eq!(lines.len(), 3, "unexpected stdout:\n{nat_out}");
+  let vals: Vec<f32> = lines[0].split_whitespace().map(|s| s.parse().unwrap()).collect();
+  let expected = [1.0f32, 0.5, 0.25, 2.0];
+  for (got, exp) in vals.iter().zip(expected.iter()) {
+    assert!(
+      (got - exp).abs() <= 1e-6 * exp.max(1.0),
+      "f32x4 rsqrt mismatch: got {got}, expected {exp}"
+    );
+  }
+  assert_eq!(lines[1], "0.0 0.0 0.0 0.0");
+  assert_eq!(lines[2], "0.0 0.0 0.5 0.25");
+}
