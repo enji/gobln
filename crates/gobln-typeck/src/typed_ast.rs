@@ -783,12 +783,15 @@ pub enum TypedExprKind {
         pred: Box<TypedLambda>,
         captures: Vec<(String, Ty)>,
     },
-    /// Fused `SoaVec` stream reduction sink `.fold(init, |acc, v| step)` (and desugared `.sum()`).
+    /// Fused `SoaVec` stream reduction sink `.fold(init, |acc, v| step)` (and desugared `.sum()` / `.sum_reassoc()`).
     SoaFold {
         stream: Box<TypedExpr>,
         init: Box<TypedExpr>,
         step: Box<TypedLambda>,
         captures: Vec<(String, Ty)>,
+        /// `true` only for opt-in `.sum_reassoc()` (attaches LLVM `reassoc` solely to the
+        /// reduction accumulator `fadd`). Always `false` for `.sum()` and `.fold()`.
+        reassoc: bool,
     },
     /// `Failed.raise(err)` raises `Failed[E]` (lowered to zero-cost early return).
     FailedRaise {

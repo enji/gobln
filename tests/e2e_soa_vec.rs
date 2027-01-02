@@ -1415,3 +1415,307 @@ fn main() with(Console) {
         assert!(!errs.is_empty(), "case `{name}` must emit a diagnostic");
     }
 }
+
+#[test]
+fn sum_reassoc_f32_vectorizes_with_local_reassoc_only() {
+    let src = r#"
+type Body = (x: f32, vx: f32);
+
+fn sum_euler_reassoc(s: SoaVec[Body], dt: f32) -> f32 {
+  s.x.zip(s.vx).map(|x, vx| x + vx * dt).sum_reassoc()
+}
+
+fn sum_euler_strict(s: SoaVec[Body], dt: f32) -> f32 {
+  s.x.zip(s.vx).map(|x, vx| x + vx * dt).sum()
+}
+
+fn main() with(Console) {
+  let s0: SoaVec[Body] = soa::with_capacity[Body](1024usize);
+  let s = (0usize..1024usize).fold(s0, |acc, i| {
+    let fi = i as f32;
+    acc.push(Body(fi * 0.25f32, fi * 0.1f32 + 1.0f32))
+  });
+  let r = sum_euler_reassoc(s, 0.5f32);
+  let st = sum_euler_strict(s, 0.5f32);
+  let d = r - st;
+  let ad = if d < 0.0f32 { 0.0f32 - d } else { d };
+  let ast = if st < 0.0f32 { 0.0f32 - st } else { st };
+  let ok = ad <= ast * 0.00001f32;
+  println("{ok} {r} {st}");
+}
+"#;
+    let ast = parse_source("sum_reassoc_f32.gob", src).expect("parse ok");
+    let typed = check_program("sum_reassoc_f32.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+
+    let mut fold_fns: Vec<&str> = Vec::new();
+    let mut rest = raw_ll.as_str();
+    while let Some(pos) = rest.find("__gob_soa_fused_fold_") {
+        let line_start = rest[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        if rest[line_start..].starts_with("define ") {
+            let after = &rest[line_start..];
+            let end = after.find("\n}\n").expect("closing brace") + 3;
+            fold_fns.push(&after[..end]);
+            rest = &after[end..];
+        } else {
+            rest = &rest[pos + 1..];
+        }
+    }
+    assert_eq!(fold_fns.len(), 2, "expected 2 outlined fold fns, got {}", fold_fns.len());
+    let (r_fn, s_fn) = if fold_fns[0].contains("fadd reassoc float") {
+        (fold_fns[0], fold_fns[1])
+    } else {
+        (fold_fns[1], fold_fns[0])
+    };
+
+    let r_sig = r_fn.lines().next().expect("sig");
+    assert!(r_sig.contains("internal fastcc"), "{r_sig}");
+    assert_eq!(r_sig.matches("ptr noalias readonly align 32").count(), 2, "{r_sig}");
+    assert!(r_fn.contains("add nuw i64"), "{r_fn}");
+    assert_eq!(
+        r_fn.matches("fadd reassoc float").count(),
+        1,
+        "expected exactly one `fadd reassoc float` on reduction step:\n{r_fn}"
+    );
+    assert_eq!(
+        r_fn.matches("fadd float").count(),
+        1,
+        "expected map `fadd float` to remain unflagged:\n{r_fn}"
+    );
+    assert!(
+        r_fn.contains("fmul float ") && !r_fn.contains("fmul reassoc"),
+        "expected map `fmul float` to remain unflagged:\n{r_fn}"
+    );
+    for forbidden in [" contract ", " fast ", " nnan ", " ninf ", " nsz ", " arcp ", " afn "] {
+        assert!(!r_fn.contains(forbidden), "unexpected flag {forbidden} in:\n{r_fn}");
+    }
+    assert!(
+        !s_fn.contains(" reassoc "),
+        "strict `.sum()` must remain unflagged:\n{s_fn}"
+    );
+    assert!(
+        !raw_ll.contains("call ptr @gob_soa_ensure_unique("),
+        "read-only reductions must not call gob_soa_ensure_unique"
+    );
+
+    let dir = fresh_temp_dir("sum_reassoc_f32");
+    let ll_path = dir.join("sum_reassoc_f32.ll");
+    fs::write(&ll_path, &raw_ll).expect("write raw ll");
+    let opt_out = Command::new("opt")
+        .args([
+            "-passes=default<O3>",
+            "-mcpu=native",
+            "-pass-remarks=loop-vectorize",
+            "-disable-output",
+        ])
+        .arg(&ll_path)
+        .output()
+        .expect("run opt");
+    assert!(opt_out.status.success(), "{}", String::from_utf8_lossy(&opt_out.stderr));
+    let remarks = String::from_utf8_lossy(&opt_out.stderr);
+    assert!(
+        remarks.contains("vectorized loop (vectorization width:"),
+        "expected `.sum_reassoc()` f32 loop to vectorize:\n{remarks}"
+    );
+
+    let file = dir.join("sum_reassoc_f32.gob");
+    fs::write(&file, src).expect("write source");
+    let gob = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+    let out = Command::new(&gob)
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
+        .output()
+        .expect("run gob exec");
+    assert!(
+        out.status.success(),
+        "gob exec failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).trim().starts_with("true "),
+        "expected rel_err <= 1e-5, got: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn sum_reassoc_f64_vectorizes_and_matches_strict_sum() {
+    let src = r#"
+type BodyD = (x: f64, vx: f64);
+
+fn sum_euler_reassoc(s: SoaVec[BodyD], dt: f64) -> f64 {
+  s.x.zip(s.vx).map(|x, vx| x + vx * dt).sum_reassoc()
+}
+
+fn sum_euler_strict(s: SoaVec[BodyD], dt: f64) -> f64 {
+  s.x.zip(s.vx).map(|x, vx| x + vx * dt).sum()
+}
+
+fn main() with(Console) {
+  let s0: SoaVec[BodyD] = soa::with_capacity[BodyD](1024usize);
+  let s = (0usize..1024usize).fold(s0, |acc, i| {
+    let fi = i as f64;
+    acc.push(BodyD(fi * 0.25, fi * 0.1 + 1.0))
+  });
+  let r = sum_euler_reassoc(s, 0.5);
+  let st = sum_euler_strict(s, 0.5);
+  let d = r - st;
+  let ad = if d < 0.0 { 0.0 - d } else { d };
+  let ast = if st < 0.0 { 0.0 - st } else { st };
+  let ok = ad <= ast * 0.000000000001;
+  println("{ok} {r} {st}");
+}
+"#;
+    let ast = parse_source("sum_reassoc_f64.gob", src).expect("parse ok");
+    let typed = check_program("sum_reassoc_f64.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+
+    assert_eq!(
+        raw_ll.matches("fadd reassoc double").count(),
+        1,
+        "expected exactly one `fadd reassoc double` in entire module"
+    );
+    for forbidden in [" contract ", " fast ", " nnan ", " ninf ", " nsz ", " arcp ", " afn "] {
+        assert!(!raw_ll.contains(forbidden), "unexpected flag {forbidden}");
+    }
+
+    let dir = fresh_temp_dir("sum_reassoc_f64");
+    let ll_path = dir.join("sum_reassoc_f64.ll");
+    fs::write(&ll_path, &raw_ll).expect("write raw ll");
+    let opt_out = Command::new("opt")
+        .args([
+            "-passes=default<O3>",
+            "-mcpu=native",
+            "-pass-remarks=loop-vectorize",
+            "-disable-output",
+        ])
+        .arg(&ll_path)
+        .output()
+        .expect("run opt");
+    assert!(opt_out.status.success(), "{}", String::from_utf8_lossy(&opt_out.stderr));
+    let remarks = String::from_utf8_lossy(&opt_out.stderr);
+    assert!(
+        remarks.contains("vectorized loop (vectorization width:"),
+        "expected `.sum_reassoc()` f64 loop to vectorize:\n{remarks}"
+    );
+
+    let file = dir.join("sum_reassoc_f64.gob");
+    fs::write(&file, src).expect("write source");
+    let gob = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+    let out = Command::new(&gob)
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
+        .output()
+        .expect("run gob exec");
+    assert!(
+        out.status.success(),
+        "gob exec failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).trim().starts_with("true "),
+        "expected rel_err <= 1e-12, got: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn sum_reassoc_filtered_fma_vec_and_negative_guards() {
+    let src = r#"
+type Body = (x: f32, vx: f32);
+
+fn pos_sum(s: SoaVec[Body], dt: f32) -> f32 {
+  s.x.zip(s.vx).filter(|x, _vx| x > 0.0f32).map(|x, vx| vx.fma(dt, x)).sum_reassoc()
+}
+
+fn pos_sum_strict(s: SoaVec[Body], dt: f32) -> f32 {
+  s.x.zip(s.vx).filter(|x, _vx| x > 0.0f32).map(|x, vx| vx.fma(dt, x)).sum()
+}
+
+fn vec_sum_reassoc(v: Vec[f32]) -> f32 {
+  v.sum_reassoc()
+}
+
+fn main() with(Console) {
+  let s0: SoaVec[Body] = soa::with_capacity[Body](1024usize);
+  let s = (0usize..1024usize).fold(s0, |acc, i| {
+    let fi = (i as f32) - 512.0f32;
+    acc.push(Body(fi * 0.5f32, 2.0f32))
+  });
+  let r = pos_sum(s, 0.25f32);
+  let st = pos_sum_strict(s, 0.25f32);
+  let d = r - st;
+  let ad = if d < 0.0f32 { 0.0f32 - d } else { d };
+  let ast = if st < 0.0f32 { 0.0f32 - st } else { st };
+  let ok_soa = ad <= ast * 0.00001f32;
+
+  let v: Vec[f32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32];
+  let vs = vec_sum_reassoc(v);
+  println("{ok_soa} {vs}");
+}
+"#;
+    let ast = parse_source("sum_reassoc_filtered.gob", src).expect("parse ok");
+    let typed = check_program("sum_reassoc_filtered.gob", src, &ast).expect("typeck ok");
+    let ir = lower_program(&typed);
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+
+    // One for pos_sum, one for vec_sum_reassoc; pos_sum_strict must have none.
+    assert_eq!(
+        raw_ll.matches("fadd reassoc float").count(),
+        2,
+        "expected exactly two `fadd reassoc float` instructions in module:\n{raw_ll}"
+    );
+    assert!(raw_ll.contains("call float @llvm.fma.f32("), "expected fma intrinsic");
+    assert!(!raw_ll.contains("call reassoc float @llvm.fma"), "fma must not get reassoc");
+    for forbidden in [" contract ", " fast ", " nnan ", " ninf ", " nsz ", " arcp ", " afn "] {
+        assert!(!raw_ll.contains(forbidden), "unexpected flag {forbidden}");
+    }
+
+    let dir = fresh_temp_dir("sum_reassoc_filtered");
+    let file = dir.join("sum_reassoc_filtered.gob");
+    fs::write(&file, src).expect("write source");
+    let gob = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+    let out = Command::new(&gob)
+        .args(["exec", "--target", "native", file.to_str().unwrap()])
+        .output()
+        .expect("run gob exec");
+    assert!(
+        out.status.success(),
+        "gob exec failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "true 10.0");
+
+    let neg_cases = [
+        (
+            "int_i32_col",
+            "type S = (i: i32); fn f(s: SoaVec[S]) -> i32 { s.i.sum_reassoc() }",
+        ),
+        (
+            "int_i64_col",
+            "type S = (i: i64); fn f(s: SoaVec[S]) -> i64 { s.i.sum_reassoc() }",
+        ),
+        (
+            "bool_col",
+            "type S = (b: bool); fn f(s: SoaVec[S]) -> bool { s.b.sum_reassoc() }",
+        ),
+        (
+            "int_vec",
+            "fn f(v: Vec[i64]) -> i64 { v.sum_reassoc() }",
+        ),
+        (
+            "arity_2_zip",
+            "type S = (x: f32, vx: f32); fn f(s: SoaVec[S]) -> f32 { s.x.zip(s.vx).sum_reassoc() }",
+        ),
+        (
+            "extra_arg",
+            "type S = (x: f32); fn f(s: SoaVec[S]) -> f32 { s.x.sum_reassoc(0.0f32) }",
+        ),
+    ];
+    for (name, nsrc) in neg_cases {
+        let nast = parse_source("neg_sum_reassoc.gob", nsrc).expect("parse ok");
+        let errs = check_program("neg_sum_reassoc.gob", nsrc, &nast)
+            .expect_err(&format!("case `{name}` must fail typeck"));
+        assert!(!errs.is_empty(), "case `{name}` must emit a diagnostic");
+    }
+}

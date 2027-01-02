@@ -348,6 +348,9 @@ pub enum IrBinOp {
     FloatMin,
     /// IEEE 754-2019 `maximum` (propagates `NaN`, orders `-0.0 < +0.0`).
     FloatMax,
+    /// Opt-in reassociative floating-point addition (`fadd reassoc`), emitted solely on the
+    /// accumulator reduction step of `.sum_reassoc()` (no `contract`/`nnan`/`ninf`/`fast`).
+    FaddReassoc,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1299,6 +1302,8 @@ pub enum IrInst {
         init: LocalId,
         func: FuncId,
         capture_args: Vec<LocalId>,
+        /// `true` only for opt-in `.sum_reassoc()`.
+        reassoc: bool,
     },
     /// Unchecked scalar load from a raw column / `Vec` data pointer (outlined loop body only).
     SoaColLoad {

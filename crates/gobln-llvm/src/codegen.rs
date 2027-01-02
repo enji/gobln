@@ -2113,6 +2113,9 @@ declare i64 @gob_hob_wake(ptr, ptr)
                     IrBinOp::FloatMin | IrBinOp::FloatMax => {
                         unreachable!("handled above as LLVM intrinsic call")
                     }
+                    // Opt-in reassociative float reduction add (strictly `reassoc` only —
+                    // never `contract`, `nnan`, `ninf`, `nsz`, `arcp`, `afn`, or `fast`).
+                    IrBinOp::FaddReassoc => "fadd reassoc",
                 };
                 if matches!(op, IrBinOp::Shl | IrBinOp::Shr | IrBinOp::Lshr) {
                     let mask = match operand_ty {
@@ -7143,6 +7146,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
                 init,
                 func,
                 capture_args,
+                reassoc: _,
             } => {
                 // Read-only reduction: no `ensure_unique` call is emitted.
                 let mut vec_ptrs = Vec::with_capacity(src_vecs.len());

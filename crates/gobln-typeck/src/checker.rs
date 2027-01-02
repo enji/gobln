@@ -15878,6 +15878,19 @@ impl<'a> TypeChecker<'a> {
                     span,
                 })
             }
+            "sum_reassoc" => {
+                if !self.check_arity(name, args, 1, span) {
+                    return Some(self.err_expr(span));
+                }
+                let stream = match self.try_check_fused_stream_expr(&args[0]) {
+                    Some(s) => s,
+                    None => self.check_expr(&args[0], None),
+                };
+                if matches!(stream.kind, TypedExprKind::Error) {
+                    return Some(self.err_expr(span));
+                }
+                Some(self.finish_soa_stream_sum_inner(stream, true, span))
+            }
             _ => None,
         }
     }
@@ -16559,6 +16572,7 @@ impl<'a> TypeChecker<'a> {
                 init: Box::new(init),
                 step: Box::new(typed_lam),
                 captures,
+                reassoc: false,
             },
             ty: acc_ty,
             span,
@@ -16571,12 +16585,22 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn finish_soa_stream_sum(&mut self, stream: TypedExpr, span: Span) -> TypedExpr {
+        self.finish_soa_stream_sum_inner(stream, false, span)
+    }
+
+    fn finish_soa_stream_sum_inner(
+        &mut self,
+        stream: TypedExpr,
+        reassoc: bool,
+        span: Span,
+    ) -> TypedExpr {
+        let op_name = if reassoc { "sum_reassoc" } else { "sum" };
         let elem_ty = match self.resolve_ty(&stream.ty) {
             Ty::SoaCol(sid, col) => {
                 if !matches!(stream.kind, TypedExprKind::SoaColAccess { .. }) {
                     self.diagnostics.push(self.diag(
                         E0208_INVALID_OPERATION,
-                        "`SoaVec` column handle is transient and cannot be aliased before `.sum()`".to_string(),
+                        format!("`SoaVec` column handle is transient and cannot be aliased before `.{op_name}()`"),
                         span,
                     ));
                     return self.err_expr(span);
@@ -16588,7 +16612,7 @@ impl<'a> TypeChecker<'a> {
                     self.diagnostics.push(self.diag(
                         E0208_INVALID_OPERATION,
                         format!(
-                            "fused stream `.sum()` expects a 1-element stream (add `.map(...)` before `.sum()`), found {}-element stream",
+                            "fused stream `.{op_name}()` expects a 1-element stream (add `.map(...)` before `.{op_name}()`), found {}-element stream",
                             cols.len()
                         ),
                         span,
@@ -16597,11 +16621,27 @@ impl<'a> TypeChecker<'a> {
                 }
                 cols.into_iter().next().unwrap()
             }
+            Ty::Vec(elem) if reassoc => {
+                let et = self.resolve_ty(&elem);
+                if matches!(et, Ty::F32 | Ty::F64) {
+                    et
+                } else {
+                    self.diagnostics.push(self.diag(
+                        E0208_INVALID_OPERATION,
+                        format!(
+                            "`.sum_reassoc()` supports only `f32` or `f64` streams, found `Vec[{}]`",
+                            self.ty_str(&et)
+                        ),
+                        stream.span,
+                    ));
+                    return self.err_expr(span);
+                }
+            }
             other => {
                 self.diagnostics.push(self.diag(
                     E0202_TYPE_MISMATCH,
                     format!(
-                        "`.sum()` on `SoaVec` expects a column handle or stream, found `{}`",
+                        "`.{op_name}()` expects a fused stream, found `{}`",
                         self.ty_str(&other)
                     ),
                     stream.span,
@@ -16609,19 +16649,36 @@ impl<'a> TypeChecker<'a> {
                 return self.err_expr(span);
             }
         };
-        let init_kind = match elem_ty {
-            Ty::I32 | Ty::I64 => TypedExprKind::IntLit(0),
-            Ty::F32 | Ty::F64 => TypedExprKind::FloatLit(0.0),
-            other => {
-                self.diagnostics.push(self.diag(
-                    E0208_INVALID_OPERATION,
-                    format!(
-                        "`SoaVec` stream `.sum()` supports numeric scalar columns (`i32`, `i64`, `f32`, `f64`), found `{}`",
-                        self.ty_str(&other)
-                    ),
-                    span,
-                ));
-                return self.err_expr(span);
+        let init_kind = if reassoc {
+            match elem_ty {
+                Ty::F32 | Ty::F64 => TypedExprKind::FloatLit(0.0),
+                other => {
+                    self.diagnostics.push(self.diag(
+                        E0208_INVALID_OPERATION,
+                        format!(
+                            "`.sum_reassoc()` supports only `f32` or `f64` streams, found `{}`",
+                            self.ty_str(&other)
+                        ),
+                        span,
+                    ));
+                    return self.err_expr(span);
+                }
+            }
+        } else {
+            match elem_ty {
+                Ty::I32 | Ty::I64 => TypedExprKind::IntLit(0),
+                Ty::F32 | Ty::F64 => TypedExprKind::FloatLit(0.0),
+                other => {
+                    self.diagnostics.push(self.diag(
+                        E0208_INVALID_OPERATION,
+                        format!(
+                            "`SoaVec` stream `.sum()` supports numeric scalar columns (`i32`, `i64`, `f32`, `f64`), found `{}`",
+                            self.ty_str(&other)
+                        ),
+                        span,
+                    ));
+                    return self.err_expr(span);
+                }
             }
         };
         let init = TypedExpr {
@@ -16664,6 +16721,7 @@ impl<'a> TypeChecker<'a> {
                 init: Box::new(init),
                 step: Box::new(step),
                 captures: Vec::new(),
+                reassoc,
             },
             ty: elem_ty,
             span,

@@ -7643,7 +7643,8 @@ impl<'m> FnBuilder<'m> {
                 init,
                 step,
                 captures,
-            } => crate::fusion::lower_soa_fold(self, stream, init, step, captures),
+                reassoc,
+            } => crate::fusion::lower_soa_fold(self, stream, init, step, captures, *reassoc),
             TypedExprKind::Traversal(trav) => self.lower_traversal(expr, trav, &expr.ty, ir_ty),
             TypedExprKind::FieldAccess {
                 base,

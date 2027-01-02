@@ -71,6 +71,7 @@ pub(crate) enum StreamSink<'a> {
         acc_ty: IrType,
         step: &'a TypedLambda,
         captures: &'a [(String, Ty)],
+        reassoc: bool,
     },
 }
 
@@ -670,6 +671,7 @@ pub(crate) fn lower_soa_fold(
     init_expr: &TypedExpr,
     step_lam: &TypedLambda,
     step_captures: &[(String, Ty)],
+    reassoc: bool,
 ) -> Option<LocalId> {
     let mut vec_locals: HashMap<String, LocalId> = HashMap::new();
     let init = builder.lower_expr(init_expr)?;
@@ -679,12 +681,14 @@ pub(crate) fn lower_soa_fold(
         acc_ty,
         step: step_lam,
         captures: step_captures,
+        reassoc,
     };
     let StreamSink::Fold {
         init: sink_init,
         acc_ty: sink_acc_ty,
         step: sink_step,
         captures: sink_caps,
+        reassoc: sink_reassoc,
     } = sink
     else {
         unreachable!()
@@ -901,6 +905,20 @@ pub(crate) fn lower_soa_fold(
     }
     let next_acc = hfb.lower_closure_block(&sink_step.body).unwrap_or(acc);
     hfb.pop_scope();
+    // Attach `IrBinOp::FaddReassoc` strictly to the single accumulator reduction `fadd`
+    // inside the `.sum_reassoc()` fold step — never to any map, filter, or fma instruction.
+    if sink_reassoc && matches!(sink_acc_ty, IrType::F32 | IrType::F64) {
+        for inst in &mut hfb.blocks[step_start_bb.0 as usize].insts[step_start..] {
+            if let IrInst::BinOp {
+                op, operand_ty, ..
+            } = inst
+                && *op == IrBinOp::Add
+                && *operand_ty == sink_acc_ty
+            {
+                *op = IrBinOp::FaddReassoc;
+            }
+        }
+    }
     purity_checks.push((step_start_bb, step_start));
 
     for (bb, start) in purity_checks {
@@ -958,6 +976,7 @@ pub(crate) fn lower_soa_fold(
         init: sink_init,
         func: func_id,
         capture_args,
+        reassoc: sink_reassoc,
     });
     Some(dst)
 }
