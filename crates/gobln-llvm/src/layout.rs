@@ -13,7 +13,7 @@ pub fn align_up(val: u64, align: u64) -> u64 {
 pub fn native_size(ty: IrType) -> u64 {
   match ty {
     IrType::Unit => 0,
-    IrType::U8 => 1,
+    IrType::U8 | IrType::Boolx4 | IrType::Boolx2 => 1,
     IrType::U16 => 2,
     IrType::I32 | IrType::U32 | IrType::F32 | IrType::Bool | IrType::EnumScalar(_) => 4,
     IrType::I64
@@ -50,7 +50,7 @@ pub fn native_size(ty: IrType) -> u64 {
 
 pub fn native_align(ty: IrType) -> u64 {
   match ty {
-    IrType::Unit | IrType::U8 => 1,
+    IrType::Unit | IrType::U8 | IrType::Boolx4 | IrType::Boolx2 => 1,
     IrType::U16 => 2,
     IrType::I32 | IrType::U32 | IrType::F32 | IrType::Bool | IrType::EnumScalar(_) => 4,
     IrType::F32x4 | IrType::F64x2 => 16,
@@ -70,6 +70,8 @@ pub fn llvm_ty(ty: IrType) -> &'static str {
     IrType::F64 => "double",
     IrType::F32x4 => "<4 x float>",
     IrType::F64x2 => "<2 x double>",
+    IrType::Boolx4 => "<4 x i1>",
+    IrType::Boolx2 => "<2 x i1>",
     IrType::StringPtr
     | IrType::StructPtr(_)
     | IrType::EnumPtr(_)

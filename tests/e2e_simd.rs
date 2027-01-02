@@ -505,3 +505,95 @@ fn bad(a: SoaVec[Elem], b: SoaVec[Elem]) -> f32x4 { a.col_load_f32x4(b.x, 0usize
     assert!(err.is_err(), "expected type error for `{label}`:\n{src}");
   }
 }
+
+#[test]
+fn simd_cmp_and_select_native_wasm_parity_and_llvm_ir() {
+  let src = r#"
+fn mask_gt_f32(a: f32x4, b: f32x4) -> boolx4 { a.gt(b) }
+fn mask_gt_f64(a: f64x2, b: f64x2) -> boolx2 { a.gt(b) }
+
+fn main() with(Console) {
+  let t = f32x4::splat(1.0f32);
+  let f = f32x4::splat(0.0f32);
+  let nan32 = 0.0f32 / 0.0f32;
+  let a = f32x4::new(1.0f32, 2.0f32, -0.0f32, nan32);
+  let b = f32x4::new(1.0f32, 1.0f32, 0.0f32, 1.0f32);
+
+  let eq = f32x4::select(a.eq(b), t, f);
+  let ne = f32x4::select(a.ne(b), t, f);
+  let lt = f32x4::select(a.lt(b), t, f);
+  let le = f32x4::select(a.le(b), t, f);
+  let gt = f32x4::select(mask_gt_f32(a, b), t, f);
+  let ge = f32x4::select(a.ge(b), t, f);
+
+  // Branchless guard pattern matching `gob-simd.gob`:
+  let eps = f32x4::splat(0.0001f32);
+  let r2 = f32x4::new(0.0001f32, 4.0f32, 0.0f32, 16.0f32);
+  let inv_r = f32x4::select(r2.gt(eps), r2.rsqrt_approx(), f32x4::splat(0.0f32));
+
+  let dt = f64x2::splat(1.0f64);
+  let df = f64x2::splat(0.0f64);
+  let nan64 = 0.0f64 / 0.0f64;
+  let da = f64x2::new(-0.0f64, nan64);
+  let db = f64x2::new(0.0f64, 1.0f64);
+  let deq = f64x2::select(da.eq(db), dt, df);
+  let dne = f64x2::select(da.ne(db), dt, df);
+  let dlt = f64x2::select(da.lt(db), dt, df);
+  let dle = f64x2::select(da.le(db), dt, df);
+  let dgt = f64x2::select(mask_gt_f64(da, db), dt, df);
+  let dge = f64x2::select(da.ge(db), dt, df);
+
+  println("{eq.lane(0)} {eq.lane(1)} {eq.lane(2)} {eq.lane(3)} | {ne.lane(0)} {ne.lane(1)} {ne.lane(2)} {ne.lane(3)} | {lt.lane(0)} {lt.lane(2)} {lt.lane(3)} | {le.lane(0)} {le.lane(1)} {le.lane(2)} {le.lane(3)} | {gt.lane(0)} {gt.lane(1)} {gt.lane(2)} {gt.lane(3)} | {ge.lane(0)} {ge.lane(2)} {ge.lane(3)} | {inv_r.lane(0)} {inv_r.lane(1)} {inv_r.lane(2)} {inv_r.lane(3)} | {deq.lane(0)} {deq.lane(1)} {dne.lane(0)} {dne.lane(1)} {dlt.lane(0)} {dlt.lane(1)} {dle.lane(0)} {dle.lane(1)} {dgt.lane(0)} {dgt.lane(1)} {dge.lane(0)} {dge.lane(1)}");
+}
+"#;
+  let ast = parse_source("simd_cmp.gob", src).expect("parse ok");
+  let typed = check_program("simd_cmp.gob", src, &ast).expect("typeck ok");
+  let ir = lower_program(&typed);
+  let ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  assert!(ll.contains("fcmp oeq <4 x float>"));
+  assert!(ll.contains("fcmp une <4 x float>"));
+  assert!(ll.contains("fcmp olt <4 x float>"));
+  assert!(ll.contains("fcmp ole <4 x float>"));
+  assert!(ll.contains("fcmp ogt <4 x float>"));
+  assert!(ll.contains("fcmp oge <4 x float>"));
+  assert!(ll.contains("select <4 x i1>"));
+  assert!(ll.contains("fcmp ogt <2 x double>"));
+  assert!(ll.contains("select <2 x i1>"));
+
+  let wasm_bytes = gobln::emit_wasm(&ir);
+  wasmparser::validate(&wasm_bytes).expect("wasmparser validates SIMD cmp/select");
+
+  let native = run_native("simd_cmp_native", src);
+  let wasi = run_wasi("simd_cmp_wasi", src);
+  assert_eq!(native, wasi);
+  assert_eq!(
+    wasi,
+    "1.0 0.0 1.0 0.0 | 0.0 1.0 0.0 1.0 | 0.0 0.0 0.0 | 1.0 0.0 1.0 0.0 | 0.0 1.0 0.0 0.0 | 1.0 1.0 0.0 | 0.0 0.5 0.0 0.25 | 1.0 0.0 0.0 1.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0 0.0"
+  );
+}
+
+#[test]
+fn simd_cmp_and_select_reject_mismatched_types() {
+  for (label, src) in [
+    (
+      "f32x4::select with boolx2 mask",
+      "fn bad(m: boolx2, a: f32x4, b: f32x4) -> f32x4 { f32x4::select(m, a, b) }",
+    ),
+    (
+      "f64x2::select with boolx4 mask",
+      "fn bad(m: boolx4, a: f64x2, b: f64x2) -> f64x2 { f64x2::select(m, a, b) }",
+    ),
+    (
+      "f32x4.gt(f64x2)",
+      "fn bad(a: f32x4, b: f64x2) -> boolx4 { a.gt(b) }",
+    ),
+    (
+      "f32x4::select with f64x2 branches",
+      "fn bad(m: boolx4, a: f64x2, b: f64x2) -> f32x4 { f32x4::select(m, a, b) }",
+    ),
+  ] {
+    let ast = parse_source("simd_cmp_err.gob", src).expect("parse ok");
+    let err = check_program("simd_cmp_err.gob", src, &ast);
+    assert!(err.is_err(), "expected type error for `{label}`:\n{src}");
+  }
+}

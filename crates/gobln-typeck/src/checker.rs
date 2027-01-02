@@ -5893,7 +5893,7 @@ impl<'a> TypeChecker<'a> {
         return true;
       }
       "error" | "std::error" if matches!(func_part, "new" | "other") => return true,
-      "f32x4" | "f64x2" if matches!(func_part, "splat" | "new") => return true,
+      "f32x4" | "f64x2" if matches!(func_part, "splat" | "new" | "select") => return true,
       "float" | "std::float"
         if matches!(
           func_part,
@@ -13166,7 +13166,32 @@ impl<'a> TypeChecker<'a> {
           span,
         });
       }
-      "fma" | "sqrt" | "rsqrt_approx" | "min" | "max" | "lane" | "sum" | "sum_reassoc" => {}
+      "f32x4::select" | "f64x2::select" => {
+        reject_targs(self);
+        let (vec_ty, mask_ty) = if name.starts_with("f32x4") {
+          (Ty::F32x4, Ty::Boolx4)
+        } else {
+          (Ty::F64x2, Ty::Boolx2)
+        };
+        if !self.check_arity(name, args, 3, span) {
+          return Some(self.err_expr(span));
+        }
+        let mask = self.check_expr(&args[0], Some(&mask_ty));
+        let if_true = self.check_expr(&args[1], Some(&vec_ty));
+        let if_false = self.check_expr(&args[2], Some(&vec_ty));
+        self.expect_ty_match(&mask_ty, &mask.ty, mask.span, &format!("`{name}` mask"));
+        self.expect_ty_match(&vec_ty, &if_true.ty, if_true.span, &format!("`{name}` true branch"));
+        self.expect_ty_match(&vec_ty, &if_false.ty, if_false.span, &format!("`{name}` false branch"));
+        return Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::SimdSelect,
+            args: vec![mask, if_true, if_false],
+          },
+          ty: vec_ty,
+          span,
+        });
+      }
+      "fma" | "sqrt" | "rsqrt_approx" | "min" | "max" | "lane" | "sum" | "sum_reassoc" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" => {}
       _ => return None,
     }
     let first = args.first()?;
@@ -13202,6 +13227,29 @@ impl<'a> TypeChecker<'a> {
         Some(TypedExpr {
           kind: TypedExprKind::IntrinsicCall { op, args: vec![v] },
           ty: ret_ty,
+          span,
+        })
+      }
+      "eq" | "ne" | "lt" | "le" | "gt" | "ge" => {
+        if !self.check_arity(name, args, 2, span) {
+          return Some(self.err_expr(span));
+        }
+        let a = self.check_expr(&args[0], Some(&vec_ty));
+        let b = self.check_expr(&args[1], Some(&vec_ty));
+        self.expect_ty_match(&vec_ty, &b.ty, b.span, &format!("`{name}` argument"));
+        let mask_ty = if vec_ty == Ty::F32x4 { Ty::Boolx4 } else { Ty::Boolx2 };
+        let op = match name {
+          "eq" => IntrinsicOp::SimdCmpEq,
+          "ne" => IntrinsicOp::SimdCmpNe,
+          "lt" => IntrinsicOp::SimdCmpLt,
+          "le" => IntrinsicOp::SimdCmpLe,
+          "gt" => IntrinsicOp::SimdCmpGt,
+          "ge" => IntrinsicOp::SimdCmpGe,
+          _ => unreachable!(),
+        };
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall { op, args: vec![a, b] },
+          ty: mask_ty,
           span,
         })
       }

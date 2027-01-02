@@ -96,6 +96,10 @@ pub enum IrType {
   F32x4,
   /// Concrete 16-byte aligned 2-lane `f64` SIMD vector (`<2 x double>` / `v128`).
   F64x2,
+  /// Opaque 4-lane SIMD comparison mask (`<4 x i1>` on LLVM / `v128` on Wasm).
+  Boolx4,
+  /// Opaque 2-lane SIMD comparison mask (`<2 x i1>` on LLVM / `v128` on Wasm).
+  Boolx2,
   Bool,
   StringPtr,
   StructPtr(StructId),
@@ -205,6 +209,8 @@ impl IrType {
       | Self::F64
       | Self::F32x4
       | Self::F64x2
+      | Self::Boolx4
+      | Self::Boolx2
       | Self::Bool
       | Self::EnumScalar(_)
       | Self::InlineArray(_)
@@ -221,7 +227,7 @@ impl IrType {
       Self::Unit => 0,
       Self::U8 => 1,
       Self::I64 | Self::U64 | Self::Usize | Self::F64 | Self::FnPtr => 8,
-      Self::F32x4 | Self::F64x2 => 16,
+      Self::F32x4 | Self::F64x2 | Self::Boolx4 | Self::Boolx2 => 16,
       Self::I32
       | Self::U16
       | Self::U32
@@ -259,7 +265,7 @@ impl IrType {
     match self {
       Self::Unit | Self::U8 => 1,
       Self::I64 | Self::U64 | Self::Usize | Self::F64 | Self::FnPtr => 8,
-      Self::F32x4 | Self::F64x2 => 16,
+      Self::F32x4 | Self::F64x2 | Self::Boolx4 | Self::Boolx2 => 16,
       _ => 4,
     }
   }
@@ -327,6 +333,16 @@ pub enum SimdBinOpKind {
 pub enum SimdUnOpKind {
   Sqrt,
   RsqrtApprox,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimdCmpOp {
+  Eq,
+  Ne,
+  Lt,
+  Le,
+  Gt,
+  Ge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1436,6 +1452,20 @@ pub enum IrInst {
     vec: LocalId,
     vec_ty: IrType,
     reassoc: bool,
+  },
+  SimdCmp {
+    dst: LocalId,
+    op: SimdCmpOp,
+    lhs: LocalId,
+    rhs: LocalId,
+    ty: IrType,
+  },
+  SimdSelect {
+    dst: LocalId,
+    mask: LocalId,
+    if_true: LocalId,
+    if_false: LocalId,
+    ty: IrType,
   },
 
   // ===== BitSet =====

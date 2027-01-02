@@ -441,6 +441,8 @@ impl ModuleLowerer {
       Ty::F64 => IrType::F64,
       Ty::F32x4 => IrType::F32x4,
       Ty::F64x2 => IrType::F64x2,
+      Ty::Boolx4 => IrType::Boolx4,
+      Ty::Boolx2 => IrType::Boolx2,
       Ty::Bool => IrType::Bool,
       Ty::String => IrType::StringPtr,
       Ty::Array(elem, len) => {
@@ -8658,6 +8660,54 @@ impl<'m> FnBuilder<'m> {
           vec,
           vec_ty,
           reassoc,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::SimdCmpEq
+      | IntrinsicOp::SimdCmpNe
+      | IntrinsicOp::SimdCmpLt
+      | IntrinsicOp::SimdCmpLe
+      | IntrinsicOp::SimdCmpGt
+      | IntrinsicOp::SimdCmpGe => {
+        let ty = self.module.lower_ty(&args[0].ty);
+        let lhs = self.lower_expr(&args[0]).expect("simd cmp lhs");
+        let rhs = self.lower_expr(&args[1]).expect("simd cmp rhs");
+        let mask_ty = if ty == IrType::F32x4 {
+          IrType::Boolx4
+        } else {
+          IrType::Boolx2
+        };
+        let dst = self.new_local(mask_ty);
+        let cmp_op = match op {
+          IntrinsicOp::SimdCmpEq => crate::ir::SimdCmpOp::Eq,
+          IntrinsicOp::SimdCmpNe => crate::ir::SimdCmpOp::Ne,
+          IntrinsicOp::SimdCmpLt => crate::ir::SimdCmpOp::Lt,
+          IntrinsicOp::SimdCmpLe => crate::ir::SimdCmpOp::Le,
+          IntrinsicOp::SimdCmpGt => crate::ir::SimdCmpOp::Gt,
+          IntrinsicOp::SimdCmpGe => crate::ir::SimdCmpOp::Ge,
+          _ => unreachable!(),
+        };
+        self.emit(IrInst::SimdCmp {
+          dst,
+          op: cmp_op,
+          lhs,
+          rhs,
+          ty,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::SimdSelect => {
+        let ty = self.module.lower_ty(&args[1].ty);
+        let mask = self.lower_expr(&args[0]).expect("simd select mask");
+        let if_true = self.lower_expr(&args[1]).expect("simd select if_true");
+        let if_false = self.lower_expr(&args[2]).expect("simd select if_false");
+        let dst = self.new_local(ty);
+        self.emit(IrInst::SimdSelect {
+          dst,
+          mask,
+          if_true,
+          if_false,
+          ty,
         });
         Some(dst)
       }

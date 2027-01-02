@@ -282,6 +282,8 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
     | IrInst::SimdUnOp { .. }
     | IrInst::SimdFma { .. }
     | IrInst::SimdSum { .. }
+    | IrInst::SimdCmp { .. }
+    | IrInst::SimdSelect { .. }
     | IrInst::RcIsUnique { .. } => FnEffectFlags::empty(),
 
     IrInst::BinOp { op, operand_ty, .. } => {
@@ -759,9 +761,21 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
       f(vec, false);
       f(dst, true);
     }
-    IrInst::SimdBinOp { dst, lhs, rhs, .. } => {
+    IrInst::SimdBinOp { dst, lhs, rhs, .. } | IrInst::SimdCmp { dst, lhs, rhs, .. } => {
       f(lhs, false);
       f(rhs, false);
+      f(dst, true);
+    }
+    IrInst::SimdSelect {
+      dst,
+      mask,
+      if_true,
+      if_false,
+      ..
+    } => {
+      f(mask, false);
+      f(if_true, false);
+      f(if_false, false);
       f(dst, true);
     }
     IrInst::SimdFma { dst, a, b, c, .. } => {

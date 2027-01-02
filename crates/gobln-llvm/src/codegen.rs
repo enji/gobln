@@ -6612,6 +6612,47 @@ declare i64 @gob_hob_wake(ptr, ptr)
           self.store_local(ir_fn, *dst, &acc);
         }
       }
+      IrInst::SimdCmp {
+        dst,
+        op,
+        lhs,
+        rhs,
+        ty,
+      } => {
+        let l = self.load_local(ir_fn, *lhs);
+        let r = self.load_local(ir_fn, *rhs);
+        let vt = llvm_ty(*ty);
+        let pred = match op {
+          gobln_ir::SimdCmpOp::Eq => "oeq",
+          gobln_ir::SimdCmpOp::Ne => "une",
+          gobln_ir::SimdCmpOp::Lt => "olt",
+          gobln_ir::SimdCmpOp::Le => "ole",
+          gobln_ir::SimdCmpOp::Gt => "ogt",
+          gobln_ir::SimdCmpOp::Ge => "oge",
+        };
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = fcmp {pred} {vt} {l}, {r}");
+        self.store_local(ir_fn, *dst, &t);
+      }
+      IrInst::SimdSelect {
+        dst,
+        mask,
+        if_true,
+        if_false,
+        ty,
+      } => {
+        let m = self.load_local(ir_fn, *mask);
+        let tv = self.load_local(ir_fn, *if_true);
+        let fv = self.load_local(ir_fn, *if_false);
+        let (mt, vt) = if *ty == IrType::F32x4 {
+          ("<4 x i1>", "<4 x float>")
+        } else {
+          ("<2 x i1>", "<2 x double>")
+        };
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = select {mt} {m}, {vt} {tv}, {vt} {fv}");
+        self.store_local(ir_fn, *dst, &t);
+      }
     }
   }
 
@@ -8499,7 +8540,7 @@ fn zero_literal(ty: IrType) -> &'static str {
     | IrType::Usize
     | IrType::EnumScalar(_) => "0",
     IrType::F32 | IrType::F64 => "0.0",
-    IrType::FnPtr | IrType::F32x4 | IrType::F64x2 => "zeroinitializer",
+    IrType::FnPtr | IrType::F32x4 | IrType::F64x2 | IrType::Boolx4 | IrType::Boolx2 => "zeroinitializer",
     _ => "null",
   }
 }

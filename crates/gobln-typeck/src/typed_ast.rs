@@ -208,6 +208,13 @@ pub enum IntrinsicOp {
   SimdMax,
   SimdSum,
   SimdSumReassoc,
+  SimdCmpEq,
+  SimdCmpNe,
+  SimdCmpLt,
+  SimdCmpLe,
+  SimdCmpGt,
+  SimdCmpGe,
+  SimdSelect,
   /// Exact fixed-point decimal formatting of `f32`/`f64` (`digits <= 1024`, round-half-to-even).
   FloatFormatFixed,
   FloatAbs,

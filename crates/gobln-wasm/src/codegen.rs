@@ -9415,6 +9415,57 @@ impl<'a> WasmEmitter<'a> {
         }
         f.instruction(&Instruction::LocalSet(d));
       }
+      IrInst::SimdCmp {
+        dst,
+        op,
+        lhs,
+        rhs,
+        ty,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let l = get(*lhs).expect("simd cmp lhs");
+        let r = get(*rhs).expect("simd cmp rhs");
+        f.instruction(&Instruction::LocalGet(l));
+        f.instruction(&Instruction::LocalGet(r));
+        let inst = match (*ty, *op) {
+          (IrType::F32x4, gobln_ir::SimdCmpOp::Eq) => Instruction::F32x4Eq,
+          (IrType::F32x4, gobln_ir::SimdCmpOp::Ne) => Instruction::F32x4Ne,
+          (IrType::F32x4, gobln_ir::SimdCmpOp::Lt) => Instruction::F32x4Lt,
+          (IrType::F32x4, gobln_ir::SimdCmpOp::Le) => Instruction::F32x4Le,
+          (IrType::F32x4, gobln_ir::SimdCmpOp::Gt) => Instruction::F32x4Gt,
+          (IrType::F32x4, gobln_ir::SimdCmpOp::Ge) => Instruction::F32x4Ge,
+          (_, gobln_ir::SimdCmpOp::Eq) => Instruction::F64x2Eq,
+          (_, gobln_ir::SimdCmpOp::Ne) => Instruction::F64x2Ne,
+          (_, gobln_ir::SimdCmpOp::Lt) => Instruction::F64x2Lt,
+          (_, gobln_ir::SimdCmpOp::Le) => Instruction::F64x2Le,
+          (_, gobln_ir::SimdCmpOp::Gt) => Instruction::F64x2Gt,
+          (_, gobln_ir::SimdCmpOp::Ge) => Instruction::F64x2Ge,
+        };
+        f.instruction(&inst);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::SimdSelect {
+        dst,
+        mask,
+        if_true,
+        if_false,
+        ..
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let tv = get(*if_true).expect("simd select if_true");
+        let fv = get(*if_false).expect("simd select if_false");
+        let m = get(*mask).expect("simd select mask");
+        // Wasm `v128.bitselect(v1, v2, c)` selects bits from `v1` where `c` is 1, `v2` where `c` is 0.
+        f.instruction(&Instruction::LocalGet(tv));
+        f.instruction(&Instruction::LocalGet(fv));
+        f.instruction(&Instruction::LocalGet(m));
+        f.instruction(&Instruction::V128Bitselect);
+        f.instruction(&Instruction::LocalSet(d));
+      }
     }
     if !cache_handled {
       if may_invalidate_wasm_vec_cache(inst) {
@@ -11504,6 +11555,8 @@ fn inst_def_for_hoist(inst: &IrInst) -> Option<LocalId> {
     | IrInst::SimdUnOp { dst, .. }
     | IrInst::SimdFma { dst, .. }
     | IrInst::SimdSum { dst, .. }
+    | IrInst::SimdCmp { dst, .. }
+    | IrInst::SimdSelect { dst, .. }
     | IrInst::DictNew { dst, .. }
     | IrInst::EffectDictNew { dst, .. }
     | IrInst::FnMake { dst, .. }
@@ -11695,7 +11748,7 @@ fn ir_to_wasm_ty(ty: IrType) -> Option<ValType> {
     | IrType::HobPtr => Some(ValType::I32),
     IrType::F32 => Some(ValType::F32),
     IrType::F64 => Some(ValType::F64),
-    IrType::F32x4 | IrType::F64x2 => Some(ValType::V128),
+    IrType::F32x4 | IrType::F64x2 | IrType::Boolx4 | IrType::Boolx2 => Some(ValType::V128),
   }
 }
 
@@ -11824,7 +11877,7 @@ fn emit_wasm_pod_store_field(f: &mut Function, ty: IrType, offset: u32) {
     IrType::F64 => {
       f.instruction(&Instruction::F64Store(mem_arg(offset, 3)));
     }
-    IrType::F32x4 | IrType::F64x2 => {
+    IrType::F32x4 | IrType::F64x2 | IrType::Boolx4 | IrType::Boolx2 => {
       // `gobln-wasm/src/runtime.rs` allocator is 8-byte aligned; use align hint 3 (8 B).
       f.instruction(&Instruction::V128Store(mem_arg(offset, 3)));
     }
@@ -11856,7 +11909,7 @@ fn emit_wasm_pod_load_field(f: &mut Function, ty: IrType, offset: u32) {
     IrType::F64 => {
       f.instruction(&Instruction::F64Load(mem_arg(offset, 3)));
     }
-    IrType::F32x4 | IrType::F64x2 => {
+    IrType::F32x4 | IrType::F64x2 | IrType::Boolx4 | IrType::Boolx2 => {
       // `gobln-wasm/src/runtime.rs` allocator is 8-byte aligned; use align hint 3 (8 B).
       f.instruction(&Instruction::V128Load(mem_arg(offset, 3)));
     }
@@ -12011,7 +12064,7 @@ fn emit_store(f: &mut Function, ty: IrType, offset: u32) {
     IrType::F64 => {
       f.instruction(&Instruction::F64Store(mem_arg(offset, 3)));
     }
-    IrType::F32x4 | IrType::F64x2 => {
+    IrType::F32x4 | IrType::F64x2 | IrType::Boolx4 | IrType::Boolx2 => {
       // `gobln-wasm/src/runtime.rs` allocator is 8-byte aligned; use align hint 3 (8 B).
       f.instruction(&Instruction::V128Store(mem_arg(offset, 3)));
     }
@@ -12064,7 +12117,7 @@ fn emit_load(f: &mut Function, ty: IrType, offset: u32) {
     IrType::F64 => {
       f.instruction(&Instruction::F64Load(mem_arg(offset, 3)));
     }
-    IrType::F32x4 | IrType::F64x2 => {
+    IrType::F32x4 | IrType::F64x2 | IrType::Boolx4 | IrType::Boolx2 => {
       // `gobln-wasm/src/runtime.rs` allocator is 8-byte aligned; use align hint 3 (8 B).
       f.instruction(&Instruction::V128Load(mem_arg(offset, 3)));
     }
