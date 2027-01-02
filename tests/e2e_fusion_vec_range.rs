@@ -54,6 +54,23 @@ fn run_native(tag: &str, src: &str) -> String {
   String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+fn run_wasi(tag: &str, src: &str) -> String {
+  let dir = fresh_temp_dir(tag);
+  let file = dir.join("prog.gob");
+  fs::write(&file, src).expect("write source");
+  let gob = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/gob");
+  let out = Command::new(&gob)
+    .args(["exec", "--target", "wasi", file.to_str().unwrap()])
+    .output()
+    .expect("run gob exec wasi");
+  assert!(
+    out.status.success(),
+    "gob exec --target wasi failed:\n{}",
+    String::from_utf8_lossy(&out.stderr)
+  );
+  String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
 #[test]
 fn vec_inplace_map_write_vec_dedups_noalias_and_avoids_align32() {
   let src = r#"
@@ -374,4 +391,66 @@ fn main() with(Console) {
 
   // 0->0, 1->11, 2->4, 3->13, 4->8 => 36
   assert_eq!(run_native("piecewise", src), "36");
+}
+
+#[test]
+fn wasm_parity_vec_write_vec_i32_f64_bool_empty_and_cow() {
+  let src = r#"
+fn scale_i32(v: Vec[i32]) -> Vec[i32] {
+  v.map(|x| x * 3i32 + 1i32).write_vec(v)
+}
+
+fn scale_f64(v: Vec[f64]) -> Vec[f64] {
+  v.map(|x| x * 0.5).write_vec(v)
+}
+
+fn flip_bool(v: Vec[bool]) -> Vec[bool] {
+  v.map(|b| !b).write_vec(v)
+}
+
+fn main() with(Console) {
+  let empty: Vec[i32] = [];
+  let e_out = scale_i32(empty);
+  let orig: Vec[i32] = [1i32, -2i32, 4i32];
+  let upd = scale_i32(orig);
+  let vf: Vec[f64] = [2.0, -5.0, 8.0];
+  let rf = scale_f64(vf);
+  let vb: Vec[bool] = [true, false, true];
+  let rb = flip_bool(vb);
+  let sum_r = vf.sum_reassoc();
+  println("{e_out.len()} | {orig[0]} {orig[1]} {orig[2]} | {upd[0]} {upd[1]} {upd[2]} | {rf[0]} {rf[1]} {rf[2]} | {rb[0]} {rb[1]} {rb[2]} | {sum_r}");
+}
+"#;
+  let expected = "0 | 1 -2 4 | 4 -5 13 | 1.0 -2.5 4.0 | false true false | 5.0";
+  assert_eq!(run_native("wasm_vec_native", src), expected);
+  assert_eq!(run_wasi("wasm_vec_wasi", src), expected);
+}
+
+#[test]
+fn wasm_parity_range_i32_i64_usize_filter_fold_and_boundaries() {
+  let src = r#"
+fn piecewise(start: i64, end: i64) -> i64 {
+  (start..=end).map(|i| {
+    if i % 2i64 == 0i64 { i * 2i64 } else { i + 10i64 }
+  }).sum()
+}
+
+fn main() with(Console) {
+  let s_i32_ex = (0i32..5i32).map(|i| i).sum();
+  let s_i32_in = (-2i32..=2i32).filter(|i| i > 0i32).map(|i| i * 10i32).sum();
+  let s_i32_min = (-2147483648i32..=-2147483648i32).map(|i| i).fold(0i32, |_a, x| x);
+  let s_i32_empty = (5i32..=2i32).map(|i| i).fold(77i32, |a, x| a + x);
+  let s_i64_max = (9223372036854775807i64..=9223372036854775807i64).map(|i| i).fold(0i64, |_a, x| x);
+  let s_u_ex = (0usize..5usize).map(|i| i).sum();
+  let s_u_in = (0usize..=4usize).filter(|i| i % 2usize == 0usize).map(|i| i * 3usize).fold(0usize, |a, x| a + x);
+  let s_u_empty = (5usize..=2usize).map(|i| i).fold(99usize, |a, x| a + x);
+  let pw = piecewise(0i64, 4i64);
+  let v: Vec[i64] = [0i64, 0i64, 0i64];
+  let vr = (1i64..=3i64).zip(v).map(|i, _x| i * 10i64).write_vec(v);
+  println("{s_i32_ex} {s_i32_in} {s_i32_min} {s_i32_empty} {s_i64_max} {s_u_ex} {s_u_in} {s_u_empty} {pw} {vr[0]} {vr[1]} {vr[2]}");
+}
+"#;
+  let expected = "10 30 -2147483648 77 9223372036854775807 10 18 99 36 10 20 30";
+  assert_eq!(run_native("wasm_rng_native", src), expected);
+  assert_eq!(run_wasi("wasm_rng_wasi", src), expected);
 }

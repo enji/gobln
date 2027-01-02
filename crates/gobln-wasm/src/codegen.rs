@@ -9024,7 +9024,7 @@ impl<'a> WasmEmitter<'a> {
         // SQLite/PostgreSQL/hob staticlib runtimes are native-LLVM only.
         f.instruction(&Instruction::Unreachable);
       }
-      // SoaVec[T] (Phase 1) is implemented on the native LLVM backend only.
+      // `SoaVec[T]` columns remain native-only (`Unreachable` on Wasm).
       IrInst::SoaNew { .. }
       | IrInst::SoaWithCapacity { .. }
       | IrInst::SoaLen { .. }
@@ -9032,13 +9032,201 @@ impl<'a> WasmEmitter<'a> {
       | IrInst::SoaSwapRemove { .. }
       | IrInst::SoaColGet { .. }
       | IrInst::SoaColSet { .. }
-      | IrInst::SoaMapCol { .. }
-      | IrInst::SoaFusedMapCol { .. }
-      | IrInst::SoaFusedFold { .. }
-      | IrInst::SoaColLoad { .. }
-      | IrInst::SoaColStore { .. }
-      | IrInst::IndexAddNuw { .. } => {
+      | IrInst::SoaMapCol { .. } => {
         f.instruction(&Instruction::Unreachable);
+      }
+      IrInst::SoaFusedMapCol {
+        dst,
+        dst_kind,
+        dst_vec,
+        src_vecs,
+        src_vec_kinds,
+        cols,
+        ranges,
+        func,
+        capture_args,
+        ..
+      } => {
+        let has_soa = *dst_kind == gobln_ir::FusedBufKind::SoaCol
+          || src_vec_kinds.iter().any(|k| *k == gobln_ir::FusedBufKind::SoaCol)
+          || cols.iter().any(|c| c.kind == gobln_ir::FusedBufKind::SoaCol);
+        if has_soa {
+          f.instruction(&Instruction::Unreachable);
+          return;
+        }
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        // Ensure `dst_vec` is uniquely owned (CoW clone when `rc > 1`) before writing.
+        f.instruction(&Instruction::LocalGet(get(*dst_vec).expect("dst_vec")));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Call(self.rt(RT_VEC_ENSURE_UNIQUE)));
+        f.instruction(&Instruction::LocalSet(d));
+
+        // Compute `trip = min(dst_len, src_lens..., range_lens...)` in `(scratch.s0, scratch.s1)`.
+        f.instruction(&Instruction::LocalGet(d));
+        f.instruction(&Instruction::I32Load(ma(4, 2)));
+        f.instruction(&Instruction::I64ExtendI32U);
+        emit_wasm_store_trip_i64(f, scratch);
+        for &sv in src_vecs {
+          f.instruction(&Instruction::LocalGet(get(sv).expect("src_vec")));
+          f.instruction(&Instruction::I32Load(ma(4, 2)));
+          f.instruction(&Instruction::I64ExtendI32U);
+          emit_wasm_fold_min_trip_i64(f, scratch);
+        }
+        for r in ranges {
+          emit_wasm_fused_range_trip(f, r, get(r.start).expect("range start"), get(r.end).expect("range end"));
+          emit_wasm_fold_min_trip_i64(f, scratch);
+        }
+
+        // Push args: `(trip, buf_data_ptrs..., range_starts..., capture_args...)`.
+        emit_wasm_load_trip_i64(f, scratch);
+        for col in cols {
+          let vec_local = if col.vec_slot == 0 {
+            d
+          } else {
+            get(src_vecs[(col.vec_slot - 1) as usize]).expect("src_vec")
+          };
+          f.instruction(&Instruction::LocalGet(vec_local));
+          f.instruction(&Instruction::I32Load(ma(16, 2)));
+        }
+        for r in ranges {
+          f.instruction(&Instruction::LocalGet(get(r.start).expect("range start")));
+          if r.elem_ty == IrType::I32 {
+            f.instruction(&Instruction::I64ExtendI32S);
+          }
+        }
+        for &arg in capture_args {
+          if let Some(al) = get(arg) {
+            f.instruction(&Instruction::LocalGet(al));
+          }
+        }
+        f.instruction(&Instruction::Call(self.user_fn(*func)));
+      }
+      IrInst::SoaFusedFold {
+        dst,
+        src_vecs,
+        src_vec_kinds,
+        cols,
+        ranges,
+        init,
+        func,
+        capture_args,
+        reassoc: _,
+      } => {
+        let has_soa = src_vec_kinds.iter().any(|k| *k == gobln_ir::FusedBufKind::SoaCol)
+          || cols.iter().any(|c| c.kind == gobln_ir::FusedBufKind::SoaCol);
+        if has_soa {
+          f.instruction(&Instruction::Unreachable);
+          return;
+        }
+        let Some(d) = get(*dst) else {
+          return;
+        };
+
+        let mut has_trip = false;
+        for &sv in src_vecs {
+          f.instruction(&Instruction::LocalGet(get(sv).expect("src_vec")));
+          f.instruction(&Instruction::I32Load(ma(4, 2)));
+          f.instruction(&Instruction::I64ExtendI32U);
+          if has_trip {
+            emit_wasm_fold_min_trip_i64(f, scratch);
+          } else {
+            emit_wasm_store_trip_i64(f, scratch);
+            has_trip = true;
+          }
+        }
+        for r in ranges {
+          emit_wasm_fused_range_trip(f, r, get(r.start).expect("range start"), get(r.end).expect("range end"));
+          if has_trip {
+            emit_wasm_fold_min_trip_i64(f, scratch);
+          } else {
+            emit_wasm_store_trip_i64(f, scratch);
+            has_trip = true;
+          }
+        }
+
+        // Push args: `(trip, buf_data_ptrs..., range_starts..., init, capture_args...)`.
+        if has_trip {
+          emit_wasm_load_trip_i64(f, scratch);
+        } else {
+          f.instruction(&Instruction::I64Const(0));
+        }
+        for col in cols {
+          let vec_local = get(src_vecs[col.vec_slot as usize]).expect("src_vec");
+          f.instruction(&Instruction::LocalGet(vec_local));
+          f.instruction(&Instruction::I32Load(ma(16, 2)));
+        }
+        for r in ranges {
+          f.instruction(&Instruction::LocalGet(get(r.start).expect("range start")));
+          if r.elem_ty == IrType::I32 {
+            f.instruction(&Instruction::I64ExtendI32S);
+          }
+        }
+        if let Some(il) = get(*init) {
+          f.instruction(&Instruction::LocalGet(il));
+        }
+        for &arg in capture_args {
+          if let Some(al) = get(arg) {
+            f.instruction(&Instruction::LocalGet(al));
+          }
+        }
+        f.instruction(&Instruction::Call(self.user_fn(*func)));
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::SoaColLoad {
+        dst,
+        ptr,
+        index,
+        elem_ty,
+        is_vec_buf,
+      } => {
+        if !is_vec_buf {
+          f.instruction(&Instruction::Unreachable);
+          return;
+        }
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let Some(sw) = static_scalar_vec_width(*elem_ty) else {
+          f.instruction(&Instruction::Unreachable);
+          return;
+        };
+        emit_wasm_fused_vec_addr(f, get(*ptr).expect("buf_ptr"), get(*index).expect("idx"), sw);
+        emit_load(f, *elem_ty, 0);
+        if *elem_ty == IrType::Bool {
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::I32Ne);
+        }
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::SoaColStore {
+        ptr,
+        index,
+        val,
+        elem_ty,
+        is_vec_buf,
+      } => {
+        if !is_vec_buf {
+          f.instruction(&Instruction::Unreachable);
+          return;
+        }
+        let Some(sw) = static_scalar_vec_width(*elem_ty) else {
+          f.instruction(&Instruction::Unreachable);
+          return;
+        };
+        emit_wasm_fused_vec_addr(f, get(*ptr).expect("buf_ptr"), get(*index).expect("idx"), sw);
+        f.instruction(&Instruction::LocalGet(get(*val).expect("val")));
+        emit_store(f, *elem_ty, 0);
+      }
+      IrInst::IndexAddNuw { dst, lhs, rhs } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::LocalGet(get(*lhs).expect("lhs")));
+        f.instruction(&Instruction::LocalGet(get(*rhs).expect("rhs")));
+        f.instruction(&Instruction::I64Add);
+        f.instruction(&Instruction::LocalSet(d));
       }
       IrInst::Fma { .. } => {
         // Core Wasm has no native single-rounding fma instruction; match repo convention
@@ -11544,6 +11732,103 @@ fn static_scalar_vec_width(ty: IrType) -> Option<StaticVecScalarWidth> {
     IrType::I32 | IrType::U16 | IrType::U32 | IrType::F32 | IrType::Bool => Some(StaticVecScalarWidth::FourBytes),
     IrType::I64 | IrType::U64 | IrType::Usize | IrType::F64 => Some(StaticVecScalarWidth::EightBytes),
     _ => None,
+  }
+}
+
+fn emit_wasm_fused_vec_addr(f: &mut Function, ptr: u32, idx: u32, sw: StaticVecScalarWidth) {
+  f.instruction(&Instruction::LocalGet(ptr));
+  f.instruction(&Instruction::LocalGet(idx));
+  f.instruction(&Instruction::I32WrapI64);
+  let sh = sw.shift();
+  if sh > 0 {
+    f.instruction(&Instruction::I32Const(sh as i32));
+    f.instruction(&Instruction::I32Shl);
+  }
+  f.instruction(&Instruction::I32Add);
+}
+
+fn emit_wasm_store_trip_i64(f: &mut Function, scratch: &ScratchLocals) {
+  f.instruction(&Instruction::LocalTee(scratch.s64));
+  f.instruction(&Instruction::I32WrapI64);
+  f.instruction(&Instruction::LocalSet(scratch.s0));
+  f.instruction(&Instruction::LocalGet(scratch.s64));
+  f.instruction(&Instruction::I64Const(32));
+  f.instruction(&Instruction::I64ShrU);
+  f.instruction(&Instruction::I32WrapI64);
+  f.instruction(&Instruction::LocalSet(scratch.s1));
+}
+
+fn emit_wasm_load_trip_i64(f: &mut Function, scratch: &ScratchLocals) {
+  f.instruction(&Instruction::LocalGet(scratch.s1));
+  f.instruction(&Instruction::I64ExtendI32U);
+  f.instruction(&Instruction::I64Const(32));
+  f.instruction(&Instruction::I64Shl);
+  f.instruction(&Instruction::LocalGet(scratch.s0));
+  f.instruction(&Instruction::I64ExtendI32U);
+  f.instruction(&Instruction::I64Or);
+}
+
+/// Replaces the `i64` trip count saved in `(scratch.s0, scratch.s1)` with `min(saved, top_of_stack)`.
+fn emit_wasm_fold_min_trip_i64(f: &mut Function, scratch: &ScratchLocals) {
+  f.instruction(&Instruction::LocalTee(scratch.s64));
+  emit_wasm_load_trip_i64(f, scratch);
+  f.instruction(&Instruction::LocalGet(scratch.s64));
+  emit_wasm_load_trip_i64(f, scratch);
+  f.instruction(&Instruction::I64LtS);
+  f.instruction(&Instruction::Select);
+  emit_wasm_store_trip_i64(f, scratch);
+}
+
+/// Computes the overflow-safe non-negative `i64` trip count (clamped to `i64::MAX`) of a
+/// fused `Range[i32 | i64 | usize]` (`..` or `..=`) without using any scratch locals.
+fn emit_wasm_fused_range_trip(f: &mut Function, r: &gobln_ir::FusedRange, sv: u32, ev: u32) {
+  match r.elem_ty {
+    IrType::I32 => {
+      f.instruction(&Instruction::LocalGet(ev));
+      f.instruction(&Instruction::I64ExtendI32S);
+      f.instruction(&Instruction::LocalGet(sv));
+      f.instruction(&Instruction::I64ExtendI32S);
+      f.instruction(&Instruction::I64Sub);
+      if r.inclusive {
+        f.instruction(&Instruction::I64Const(1));
+        f.instruction(&Instruction::I64Add);
+      }
+      f.instruction(&Instruction::I64Const(0));
+      f.instruction(&Instruction::LocalGet(ev));
+      f.instruction(&Instruction::LocalGet(sv));
+      f.instruction(if r.inclusive { &Instruction::I32GeS } else { &Instruction::I32GtS });
+      f.instruction(&Instruction::Select);
+    }
+    IrType::I64 | IrType::Usize => {
+      let is_unsigned = r.elem_ty == IrType::Usize;
+      // Unsigned `diff = e - s` is exact whenever `e >= s` (signed or unsigned).
+      // Clamp `(diff + inclusive)` to `i64::MAX` since loop header uses signed `i64.lt_s`.
+      f.instruction(&Instruction::I64Const(i64::MAX));
+      f.instruction(&Instruction::LocalGet(ev));
+      f.instruction(&Instruction::LocalGet(sv));
+      f.instruction(&Instruction::I64Sub);
+      if r.inclusive {
+        f.instruction(&Instruction::I64Const(1));
+        f.instruction(&Instruction::I64Add);
+      }
+      f.instruction(&Instruction::LocalGet(ev));
+      f.instruction(&Instruction::LocalGet(sv));
+      f.instruction(&Instruction::I64Sub);
+      f.instruction(&Instruction::I64Const(i64::MAX));
+      f.instruction(if r.inclusive { &Instruction::I64GeU } else { &Instruction::I64GtU });
+      f.instruction(&Instruction::Select);
+      f.instruction(&Instruction::I64Const(0));
+      f.instruction(&Instruction::LocalGet(ev));
+      f.instruction(&Instruction::LocalGet(sv));
+      f.instruction(match (is_unsigned, r.inclusive) {
+        (true, true) => &Instruction::I64GeU,
+        (true, false) => &Instruction::I64GtU,
+        (false, true) => &Instruction::I64GeS,
+        (false, false) => &Instruction::I64GtS,
+      });
+      f.instruction(&Instruction::Select);
+    }
+    _ => unreachable!("unsupported fused range element type: {:?}", r.elem_ty),
   }
 }
 
