@@ -6,12 +6,12 @@
 
 ## Comparison Table (`O3 + native`)
 
-| Variant | Median [ms] | Min [ms] | ±σ [ms] | Ratio (Gobln/Rust) | Delta vs Prior Gobln `O3+native` |
-| :--- | ---: | ---: | ---: | ---: | :--- |
-| Prior Gobln `O3+native` (`nbody_o3_vs_o2_20270103.md`) | 2418.31 | 2417.82 | 7.59 | 1.300× | — |
-| **New Gobln `O3+native` (`ensure_unique` `@llvm.assume`)** | **2431.00** | 2427.67 | 13.39 | **1.304×** | `+12.69 ms` (`+0.52%`) |
-| Prior Rust `O3+native` | 1860.77 | 1857.80 | 4.39 | 1.000× | — |
-| New Rust `O3+native` | 1864.88 | 1856.79 | 5.43 | 1.000× | — |
+| Variant                                                    | Median [ms] | Min [ms] | ±σ [ms] | Ratio (Gobln/Rust) | Delta vs Prior Gobln `O3+native` |
+| :--------------------------------------------------------- | ----------: | -------: | ------: | -----------------: | :------------------------------- |
+| Prior Gobln `O3+native` (`nbody_o3_vs_o2_20270103.md`)     |     2418.31 |  2417.82 |    7.59 |             1.300× | —                                |
+| **New Gobln `O3+native` (`ensure_unique` `@llvm.assume`)** | **2431.00** |  2427.67 |   13.39 |         **1.304×** | `+12.69 ms` (`+0.52%`)           |
+| Prior Rust `O3+native`                                     |     1860.77 |  1857.80 |    4.39 |             1.000× | —                                |
+| New Rust `O3+native`                                       |     1864.88 |  1856.79 |    5.43 |             1.000× | —                                |
 
 ## IR Finding
 

@@ -29,14 +29,14 @@ wayland = [
 [target.'cfg(target_os = "linux")'.dependencies]
 # Already cached offline:
 cairo-rs = { version = "0.18.5", optional = true }
-pango = { version = "0.18.3", optional = true }
 glib = { version = "0.18.5", optional = true }
+pango = { version = "0.18.3", optional = true }
 
 # Optional Wayland + pangocairo stack (fetched into Cargo cache):
+calloop = { version = "0.14", optional = true }
 pangocairo = { version = "0.18", optional = true }
+smithay-client-toolkit = { version = "0.20", optional = true }
 wayland-client = { version = "0.31", optional = true }
 wayland-protocols = { version = "0.32", optional = true }
 wayland-protocols-wlr = { version = "0.3", optional = true }
-smithay-client-toolkit = { version = "0.20", optional = true }
-calloop = { version = "0.14", optional = true }
 xkbcommon = { version = "0.8", optional = true }

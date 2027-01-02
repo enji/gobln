@@ -48,12 +48,12 @@ Targets are `llvm` (accepted alias: `native`), `wasi`, and `web`. Resolution pre
 ## `gob build`
 
 ```sh
-gob build                      # project: target/<pkg> (llvm) or target/<pkg>.wasm (wasi/web)
-gob build --target wasi        # build the WASI .wasm artifact
-gob build src/app.gob -o app   # explicit input and output
-gob build --emit-ir            # print lowered Typed IR to stdout
-gob build --emit-llvm          # print optimized LLVM IR (native only)
-gob build --reactor --export run   # emit a Core Wasm Reactor module (no fn main required)
+gob build                        # project: target/<pkg> (llvm) or target/<pkg>.wasm (wasi/web)
+gob build --target wasi          # build the WASI .wasm artifact
+gob build src/app.gob -o app     # explicit input and output
+gob build --emit-ir              # print lowered Typed IR to stdout
+gob build --emit-llvm            # print optimized LLVM IR (native only)
+gob build --reactor --export run # emit a Core Wasm Reactor module (no fn main required)
 ```
 
 - Output defaults: `target/<package-name>` for `llvm`/`native`, `target/<package-name>.wasm` for `wasi`/`web` in a project; `<input-stem>` or `<input-stem>.wasm` next to a standalone `.gob` file.
@@ -64,10 +64,10 @@ gob build --reactor --export run   # emit a Core Wasm Reactor module (no fn main
 `gob run` is the project-level command. It prefers `gob.toml` + `src/main.gob` in the current directory or nearest ancestor and honors `[build].target`:
 
 ```sh
-gob run                        # project, resolved target (default llvm)
-gob run --target wasi          # project via WASI with gobln_host
-gob run --no-cache             # bypass the source-hash artifact cache
-gob run -- arg1 arg2           # forward arguments to Sys::args()
+gob run               # project, resolved target (default llvm)
+gob run --target wasi # project via WASI with gobln_host
+gob run --no-cache    # bypass the source-hash artifact cache
+gob run -- arg1 arg2  # forward arguments to Sys::args()
 ```
 
 Both `llvm` and `wasi` targets are executed through the embedded runner; on WASI, the `gobln_host` imports provide filesystem, clock sleep, and subprocess access.
@@ -96,8 +96,8 @@ test "add" {
 ```
 
 ```sh
-gob test            # run tests in the project (or current directory)
-gob test src/       # recurse a directory
+gob test      # run tests in the project (or current directory)
+gob test src/ # recurse a directory
 gob test --target wasi
 ```
 

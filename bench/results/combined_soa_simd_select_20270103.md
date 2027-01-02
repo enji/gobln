@@ -1,8 +1,8 @@
 # `combined_soa`: Branchless `f32x4::gt` + `f32x4::select` Re-benchmark (`O3 + native`)
 
-Date: 2027-01-03  
-Build flags: `--target native --opt-level O3 --target-cpu native`  
-Toolchain: `./target/release/gob` + `target/release/libgobln_runtime.a`  
+Date: 2027-01-03\
+Build flags: `--target native --opt-level O3 --target-cpu native`\
+Toolchain: `./target/release/gob` + `target/release/libgobln_runtime.a`\
 Runner: `hyperfine --shell=none --warmup 2 --runs 5` (embedded PMU counters)
 
 ## 1. Change in `bench/combined_soa/gob-simd.gob`
@@ -11,56 +11,56 @@ Hoisted `let zero_v = f32x4::splat(0.0f32);` alongside `eps_v` / `dt_v` / `k_v` 
 
 ## 2. Output Parity
 
-| Variant | Output | Match |
-| :--- | :--- | :---: |
-| `bench/combined_soa/gob-full.gob` | `0.5 4.99237060546875 9.996085166931152 8466306.0` | exact |
+| Variant                                      | Output                                             | Match |
+| :------------------------------------------- | :------------------------------------------------- | :---: |
+| `bench/combined_soa/gob-full.gob`            | `0.5 4.99237060546875 9.996085166931152 8466306.0` | exact |
 | `bench/combined_soa/gob-simd.gob` (`select`) | `0.5 4.99237060546875 9.996085166931152 8466306.0` | exact |
 
 ## 3. LLVM IR Comparison (`O3 + native`)
 
-| Metric (text occurrences) | `gob-full.ll` (39,027 B) | Prior `gob-simd.ll` (39,051 B) | New `gob-simd.ll` (34,969 B) |
-| :--- | ---: | ---: | ---: |
-| `<8 x float>` (AVX2) | 71 | 0 | 0 |
-| `<4 x float>` (SSE) | 15 | 57 | 43 |
-| `fcmp ogt <4 x float>` | 0 | 0 | **1** |
-| `select <4 x i1>` | 0 | 0 | **1** |
-| `call ptr @gob_soa_ensure_unique` | 1 *(outside inner loop)* | 1 *(inside `ci` loop)* | 1 *(inside `ci` loop)* |
-| `call i64 @gob_soa_len` | 3 | 4 *(inside `ci` loop)* | 4 *(inside `ci` loop)* |
-| `call ptr @gob_soa_col_ptr` | 6 | 6 *(inside `ci` loop)* | 6 *(inside `ci` loop)* |
-| `call i64 @gob_soa_col_get` | 3 *(printf only)* | 8 *(tail + printf)* | 8 *(tail + printf)* |
-| `call ptr @gob_soa_col_set` | 0 | 1 *(tail)* | 1 *(tail)* |
-| `@llvm.fma.v8f32` / `v4f32` / `f32` | 8 / 2 / 5 | 0 / 5 / 5 | 0 / 5 / 5 |
-| `@llvm.sqrt.v8f32` / `v4f32` / `f32` | 2 / 0 / 3 | 0 / 2 / 3 | 0 / 2 / 3 |
-| `fdiv arcp afn <8 x float>` / `<4 x float>` | 1 / 0 | 0 / 1 | 0 / 1 |
-| `vector.reduce.fadd` | 4 | 2 | 2 |
+| Metric (text occurrences)                   | `gob-full.ll` (39,027 B) | Prior `gob-simd.ll` (39,051 B) | New `gob-simd.ll` (34,969 B) |
+| :------------------------------------------ | -----------------------: | -----------------------------: | ---------------------------: |
+| `<8 x float>` (AVX2)                        |                       71 |                              0 |                            0 |
+| `<4 x float>` (SSE)                         |                       15 |                             57 |                           43 |
+| `fcmp ogt <4 x float>`                      |                        0 |                              0 |                        **1** |
+| `select <4 x i1>`                           |                        0 |                              0 |                        **1** |
+| `call ptr @gob_soa_ensure_unique`           | 1 _(outside inner loop)_ |         1 _(inside `ci` loop)_ |       1 _(inside `ci` loop)_ |
+| `call i64 @gob_soa_len`                     |                        3 |         4 _(inside `ci` loop)_ |       4 _(inside `ci` loop)_ |
+| `call ptr @gob_soa_col_ptr`                 |                        6 |         6 _(inside `ci` loop)_ |       6 _(inside `ci` loop)_ |
+| `call i64 @gob_soa_col_get`                 |        3 _(printf only)_ |            8 _(tail + printf)_ |          8 _(tail + printf)_ |
+| `call ptr @gob_soa_col_set`                 |                        0 |                     1 _(tail)_ |                   1 _(tail)_ |
+| `@llvm.fma.v8f32` / `v4f32` / `f32`         |                8 / 2 / 5 |                      0 / 5 / 5 |                    0 / 5 / 5 |
+| `@llvm.sqrt.v8f32` / `v4f32` / `f32`        |                2 / 0 / 3 |                      0 / 2 / 3 |                    0 / 2 / 3 |
+| `fdiv arcp afn <8 x float>` / `<4 x float>` |                    1 / 0 |                          0 / 1 |                        0 / 1 |
+| `vector.reduce.fadd`                        |                        4 |                              2 |                            2 |
 
 Hot-loop excerpt (`gob_simd.ll` lines 370–400): the entire scalar branch/`phi`/repack cascade is gone and replaced by two branchless vector instructions:
 
 ```llvm
-  %t459.i = call ptr @gob_soa_col_ptr(ptr %l79.068.i, i64 0)
-  %t463.i = load <4 x float>, ptr %t462.i, align 4
-  %t494.i = call ptr @gob_soa_col_ptr(ptr %l79.068.i, i64 1)
-  %t498.i = load <4 x float>, ptr %t497.i, align 4
-  %t529.i = call ptr @gob_soa_col_ptr(ptr %l79.068.i, i64 2)
-  %t533.i = load <4 x float>, ptr %t532.i, align 4
-  ...
-  %t546.i = fdiv arcp afn <4 x float> splat (float 1.000000e+00), %t543.i
-  %t549.i = fcmp ogt <4 x float> %t541.i, splat (float f0x38D1B717)
-  %t553.i = select <4 x i1> %t549.i, <4 x float> %t546.i, <4 x float> zeroinitializer
-  ...
-  %t601.i = call ptr @gob_soa_ensure_unique(ptr %l79.068.i)
-  %t602.i = call i64 @gob_soa_len(ptr nonnull %t601.i)
-  %t605.i = call ptr @gob_soa_col_ptr(ptr nonnull %t601.i, i64 2)
-  store <4 x float> %t569.i, ptr %t609.i, align 4
+%t459.i = call ptr @gob_soa_col_ptr(ptr %l79.068.i, i64 0)
+%t463.i = load <4 x float>, ptr %t462.i, align 4
+%t494.i = call ptr @gob_soa_col_ptr(ptr %l79.068.i, i64 1)
+%t498.i = load <4 x float>, ptr %t497.i, align 4
+%t529.i = call ptr @gob_soa_col_ptr(ptr %l79.068.i, i64 2)
+%t533.i = load <4 x float>, ptr %t532.i, align 4
+...
+%t546.i = fdiv arcp afn <4 x float> splat (float 1.000000e+00), %t543.i
+%t549.i = fcmp ogt <4 x float> %t541.i, splat (float f0x38D1B717)
+%t553.i = select <4 x i1> %t549.i, <4 x float> %t546.i, <4 x float> zeroinitializer
+...
+%t601.i = call ptr @gob_soa_ensure_unique(ptr %l79.068.i)
+%t602.i = call i64 @gob_soa_len(ptr nonnull %t601.i)
+%t605.i = call ptr @gob_soa_col_ptr(ptr nonnull %t601.i, i64 2)
+store <4 x float> %t569.i, ptr %t609.i, align 4
 ```
 
 ## 4. Three-Way Benchmark Comparison (`O3 + native`, 2 warmups, 5 runs)
 
-| Variant | Median (ms) | Mean (ms) | Min (ms) | ±σ (ms) | Delta vs. `gob-full` | Delta vs. prior `gob-simd` | Instructions (med) | Cycles (med) | Cache Misses | Branch Misses |
-| :--- | ---: | ---: | ---: | ---: | :--- | :--- | ---: | ---: | ---: | ---: |
-| `gob-full.gob` (current) | 95.19 | 95.55 | 94.38 | 1.24 | baseline | — | 1,122,021,043 | 398,467,119 | 1,595,611 | 10,368 |
-| `gob-simd.gob` (prior, scalar lane branch) | 965.08 | 968.41 | 963.03 | 8.69 | +868.96 ms (10.0× slower) | baseline | 16,122,382,035 | 4,216,690,154 | 1,766,095 | 11,820 |
-| `gob-simd.gob` (`f32x4::gt` + `select`) | **885.79** | **885.50** | **881.07** | **3.13** | **+790.60 ms (9.3× slower)** | **-79.29 ms (-8.2%)** | **12,422,381,943** | **3,864,313,958** | **1,585,659** | **11,735** |
+| Variant                                    | Median (ms) |  Mean (ms) |   Min (ms) |  ±σ (ms) | Delta vs. `gob-full`         | Delta vs. prior `gob-simd` | Instructions (med) |      Cycles (med) |  Cache Misses | Branch Misses |
+| :----------------------------------------- | ----------: | ---------: | ---------: | -------: | :--------------------------- | :------------------------- | -----------------: | ----------------: | ------------: | ------------: |
+| `gob-full.gob` (current)                   |       95.19 |      95.55 |      94.38 |     1.24 | baseline                     | —                          |      1,122,021,043 |       398,467,119 |     1,595,611 |        10,368 |
+| `gob-simd.gob` (prior, scalar lane branch) |      965.08 |     968.41 |     963.03 |     8.69 | +868.96 ms (10.0× slower)    | baseline                   |     16,122,382,035 |     4,216,690,154 |     1,766,095 |        11,820 |
+| `gob-simd.gob` (`f32x4::gt` + `select`)    |  **885.79** | **885.50** | **881.07** | **3.13** | **+790.60 ms (9.3× slower)** | **-79.29 ms (-8.2%)**      | **12,422,381,943** | **3,864,313,958** | **1,585,659** |    **11,735** |
 
 ## 5. Remaining Gap Takeaway
 

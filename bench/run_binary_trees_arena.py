@@ -57,7 +57,9 @@ def run(
     merged = os.environ.copy()
     if env:
         merged.update(env)
-    return subprocess.run(cmd, cwd=ROOT, env=merged, text=True, capture_output=capture, check=True)
+    return subprocess.run(
+        cmd, cwd=ROOT, env=merged, text=True, capture_output=capture, check=True
+    )
 
 
 def first_line(cmd: list[str]) -> str:
@@ -102,7 +104,19 @@ def main() -> int:
 
     print("==> Building release gob and telemetry-free gobln-runtime...")
     run(["cargo", "build", "--offline", "--release", "-p", "gobln-runtime", "--quiet"])
-    run(["cargo", "build", "--offline", "--release", "-p", "gobln-cli", "--bin", "gob", "--quiet"])
+    run(
+        [
+            "cargo",
+            "build",
+            "--offline",
+            "--release",
+            "-p",
+            "gobln-cli",
+            "--bin",
+            "gob",
+            "--quiet",
+        ]
+    )
 
     # (key, label, cmd, artifact, note, allocator, ld_preload)
     targets: list[tuple[str, str, list[str], Path, str, str, str | None]] = []
@@ -114,45 +128,63 @@ def main() -> int:
         [str(GOB_BIN), "build", "--target", "native", str(GOB_SRC), "-o", str(gob_nat)],
         env={"GOBLN_RUNTIME_LIB": str(RUNTIME_LIB)},
     )
-    targets.append((
-        "gobln_arena_native",
-        "Gobln Arena Native (O2)",
-        [str(gob_nat)],
-        gob_nat,
-        "`Arena[Node]` (`VecPtr`), unboxed `Leaf` sentinel, boxed `Branch` & tuple return",
-        "glibc",
-        None,
-    ))
+    targets.append(
+        (
+            "gobln_arena_native",
+            "Gobln Arena Native (O2)",
+            [str(gob_nat)],
+            gob_nat,
+            "`Arena[Node]` (`VecPtr`), unboxed `Leaf` sentinel, boxed `Branch` & tuple return",
+            "glibc",
+            None,
+        )
+    )
 
     # 2. Gobln Arena Native (O2, tcmalloc_min)
     if tcmalloc_lib is not None:
-        targets.append((
-            "gobln_arena_native_tcmalloc",
-            "Gobln Arena Native (O2, `tcmalloc_min`)",
-            ["env", f"LD_PRELOAD={tcmalloc_lib}", str(gob_nat)],
-            gob_nat,
-            "same binary as Gobln Arena Native (O2), `LD_PRELOAD` `tcmalloc_min`",
-            f"tcmalloc_minimal ({tcmalloc_lib})",
-            str(tcmalloc_lib),
-        ))
+        targets.append(
+            (
+                "gobln_arena_native_tcmalloc",
+                "Gobln Arena Native (O2, `tcmalloc_min`)",
+                ["env", f"LD_PRELOAD={tcmalloc_lib}", str(gob_nat)],
+                gob_nat,
+                "same binary as Gobln Arena Native (O2), `LD_PRELOAD` `tcmalloc_min`",
+                f"tcmalloc_minimal ({tcmalloc_lib})",
+                str(tcmalloc_lib),
+            )
+        )
     else:
-        skipped.append(("gobln_arena_native_tcmalloc", "libtcmalloc_minimal.so not installed"))
+        skipped.append(
+            ("gobln_arena_native_tcmalloc", "libtcmalloc_minimal.so not installed")
+        )
 
     # 3. Gobln Arena .cwasm
     if shutil.which("wasmtime"):
         gob_wasm = BUILD_DIR / "bt_gob_arena.wasm"
         gob_cwasm = BUILD_DIR / "bt_gob_arena.cwasm"
-        run([str(GOB_BIN), "build", "--target", "wasi", str(GOB_SRC), "-o", str(gob_wasm)])
+        run(
+            [
+                str(GOB_BIN),
+                "build",
+                "--target",
+                "wasi",
+                str(GOB_SRC),
+                "-o",
+                str(gob_wasm),
+            ]
+        )
         run(["wasmtime", "compile", str(gob_wasm), "-o", str(gob_cwasm)])
-        targets.append((
-            "gobln_arena_cwasm",
-            "Gobln Arena `.cwasm`",
-            ["wasmtime", "run", "--allow-precompiled", str(gob_cwasm)],
-            gob_cwasm,
-            f"WASI + `wasmtime compile`, `Arena[Node]` (`.wasm`: {gob_wasm.stat().st_size} B)",
-            "wasm_freelist",
-            None,
-        ))
+        targets.append(
+            (
+                "gobln_arena_cwasm",
+                "Gobln Arena `.cwasm`",
+                ["wasmtime", "run", "--allow-precompiled", str(gob_cwasm)],
+                gob_cwasm,
+                f"WASI + `wasmtime compile`, `Arena[Node]` (`.wasm`: {gob_wasm.stat().st_size} B)",
+                "wasm_freelist",
+                None,
+            )
+        )
     else:
         skipped.append(("gobln_arena_cwasm", "wasmtime not installed"))
 
@@ -160,48 +192,80 @@ def main() -> int:
     if shutil.which("rustc"):
         rust_o2 = BUILD_DIR / "bt_rust_arena_o2"
         rust_o3 = BUILD_DIR / "bt_rust_arena_o3"
-        run(["rustc", "--edition=2024", "-C", "opt-level=2", str(RUST_SRC), "-o", str(rust_o2)])
-        run(["rustc", "--edition=2024", "-C", "opt-level=3", str(RUST_SRC), "-o", str(rust_o3)])
-        targets.append((
-            "rust_gen_o2",
-            "Rust Gen-Arena (O2)",
-            [str(rust_o2), "--mode", "gen"],
-            rust_o2,
-            "`-C opt-level=2`, `Vec<GenSlot>` + gen check, `black_box(MAX_DEPTH)`",
-            "glibc",
-            None,
-        ))
-        targets.append((
-            "rust_gen_o3",
-            "Rust Gen-Arena (O3)",
-            [str(rust_o3), "--mode", "gen"],
-            rust_o3,
-            "`-C opt-level=3`, `Vec<GenSlot>` + gen check, `black_box(MAX_DEPTH)`",
-            "glibc",
-            None,
-        ))
-        targets.append((
-            "rust_plain_o2",
-            "Rust Plain Vec-Index (O2) [ref]",
-            [str(rust_o2), "--mode", "plain"],
-            rust_o2,
-            "`-C opt-level=2`, `Vec<PlainNode>` (no gen check) [ref]",
-            "glibc",
-            None,
-        ))
-        targets.append((
-            "rust_plain_o3",
-            "Rust Plain Vec-Index (O3) [ref]",
-            [str(rust_o3), "--mode", "plain"],
-            rust_o3,
-            "`-C opt-level=3`, `Vec<PlainNode>` (no gen check) [ref]",
-            "glibc",
-            None,
-        ))
+        run(
+            [
+                "rustc",
+                "--edition=2024",
+                "-C",
+                "opt-level=2",
+                str(RUST_SRC),
+                "-o",
+                str(rust_o2),
+            ]
+        )
+        run(
+            [
+                "rustc",
+                "--edition=2024",
+                "-C",
+                "opt-level=3",
+                str(RUST_SRC),
+                "-o",
+                str(rust_o3),
+            ]
+        )
+        targets.append(
+            (
+                "rust_gen_o2",
+                "Rust Gen-Arena (O2)",
+                [str(rust_o2), "--mode", "gen"],
+                rust_o2,
+                "`-C opt-level=2`, `Vec<GenSlot>` + gen check, `black_box(MAX_DEPTH)`",
+                "glibc",
+                None,
+            )
+        )
+        targets.append(
+            (
+                "rust_gen_o3",
+                "Rust Gen-Arena (O3)",
+                [str(rust_o3), "--mode", "gen"],
+                rust_o3,
+                "`-C opt-level=3`, `Vec<GenSlot>` + gen check, `black_box(MAX_DEPTH)`",
+                "glibc",
+                None,
+            )
+        )
+        targets.append(
+            (
+                "rust_plain_o2",
+                "Rust Plain Vec-Index (O2) [ref]",
+                [str(rust_o2), "--mode", "plain"],
+                rust_o2,
+                "`-C opt-level=2`, `Vec<PlainNode>` (no gen check) [ref]",
+                "glibc",
+                None,
+            )
+        )
+        targets.append(
+            (
+                "rust_plain_o3",
+                "Rust Plain Vec-Index (O3) [ref]",
+                [str(rust_o3), "--mode", "plain"],
+                rust_o3,
+                "`-C opt-level=3`, `Vec<PlainNode>` (no gen check) [ref]",
+                "glibc",
+                None,
+            )
+        )
     else:
         skipped.append(("rust_arena", "rustc not installed"))
 
-    rec_ref = json.loads(REC_ENUM_REF_JSON.read_text()) if REC_ENUM_REF_JSON.is_file() else None
+    rec_ref = (
+        json.loads(REC_ENUM_REF_JSON.read_text())
+        if REC_ENUM_REF_JSON.is_file()
+        else None
+    )
     expected_stdout = rec_ref["stdout"] if rec_ref else None
 
     print("==> Verifying byte-identical stdout across all targets...")
@@ -220,19 +284,27 @@ def main() -> int:
     print(ref_out.rstrip())
 
     if not shutil.which("hyperfine"):
-        print("NOTE: hyperfine not installed; stdout parity verified, skipping timing run.")
+        print(
+            "NOTE: hyperfine not installed; stdout parity verified, skipping timing run."
+        )
         return 0
 
-    print(f"==> Timing {len(targets)} targets with hyperfine (warmup={WARMUP}, runs={RUNS})...")
+    print(
+        f"==> Timing {len(targets)} targets with hyperfine (warmup={WARMUP}, runs={RUNS})..."
+    )
     timings: dict[str, dict[str, object]] = {}
     for key, label, cmd, artifact, note, allocator, ld_preload in targets:
         hf_json = BUILD_DIR / f"hf_{key}.json"
         hf_cmd = [
             "hyperfine",
-            "--style", "none",
-            "--warmup", str(WARMUP),
-            "--runs", str(RUNS),
-            "--export-json", str(hf_json),
+            "--style",
+            "none",
+            "--warmup",
+            str(WARMUP),
+            "--runs",
+            str(RUNS),
+            "--export-json",
+            str(hf_json),
         ]
         if ld_preload is None:
             hf_cmd += ["--shell=none", shlex.join(cmd)]
@@ -243,7 +315,9 @@ def main() -> int:
         if "summary" in res and "time_wall_clock" in res["summary"]:
             tw = res["summary"]["time_wall_clock"]
             mem = res["summary"].get("memory_peak_resident")
-            runs_ms = [m["time_wall_clock"]["value"] * 1000.0 for m in res["measurements"]]
+            runs_ms = [
+                m["time_wall_clock"]["value"] * 1000.0 for m in res["measurements"]
+            ]
             peak_rss_mib = (mem["median"] / (1024.0 * 1024.0)) if mem else None
             mean_ms = tw["mean"] * 1000.0
             stddev_ms = (tw["stddev"] or 0.0) * 1000.0
@@ -273,8 +347,12 @@ def main() -> int:
             "note": note,
         }
 
-    rust_gen_o2_med = timings["rust_gen_o2"]["median_ms"] if "rust_gen_o2" in timings else None
-    rust_plain_o2_med = timings["rust_plain_o2"]["median_ms"] if "rust_plain_o2" in timings else None
+    rust_gen_o2_med = (
+        timings["rust_gen_o2"]["median_ms"] if "rust_gen_o2" in timings else None
+    )
+    rust_plain_o2_med = (
+        timings["rust_plain_o2"]["median_ms"] if "rust_plain_o2" in timings else None
+    )
     gob_nat_med = timings["gobln_arena_native"]["median_ms"]
 
     env_meta = {
@@ -331,10 +409,19 @@ def main() -> int:
                     "label": v["label"],
                     "median_ms": v["median_ms"],
                     "peak_rss_mib": v.get("peak_rss_mib"),
-                    "allocator": v.get("allocator", "glibc" if "native" in k or "rust" in k else None),
+                    "allocator": v.get(
+                        "allocator", "glibc" if "native" in k or "rust" in k else None
+                    ),
                 }
                 for k, v in rec_ref["timings"].items()
-                if k in ("gobln_native", "gobln_native_tcmalloc", "gobln_cwasm", "rust_o2", "rust_o2_tcmalloc")
+                if k
+                in (
+                    "gobln_native",
+                    "gobln_native_tcmalloc",
+                    "gobln_cwasm",
+                    "rust_o2",
+                    "rust_o2_tcmalloc",
+                )
             },
         }
 
@@ -369,7 +456,11 @@ def main() -> int:
     for key, _, _, _, _, _, _ in targets:
         t = timings[key]
         med = float(t["median_ms"])
-        rss = f"{float(t['peak_rss_mib']):.1f}" if t.get("peak_rss_mib") is not None else "-"
+        rss = (
+            f"{float(t['peak_rss_mib']):.1f}"
+            if t.get("peak_rss_mib") is not None
+            else "-"
+        )
         rgen = f"{med / float(rust_gen_o2_med):.2f}x" if rust_gen_o2_med else "-"
         rpln = f"{med / float(rust_plain_o2_med):.2f}x" if rust_plain_o2_med else "-"
         rg = f"{med / float(gob_nat_med):.2f}x"
@@ -393,7 +484,11 @@ def main() -> int:
             "| :--- | ---: | ---: |",
         ]
         for _, v in rec_context["targets"].items():
-            rss = f"{float(v['peak_rss_mib']):.1f}" if v.get("peak_rss_mib") is not None else "-"
+            rss = (
+                f"{float(v['peak_rss_mib']):.1f}"
+                if v.get("peak_rss_mib") is not None
+                else "-"
+            )
             lines.append(f"| {v['label']} | {float(v['median_ms']):.2f} | {rss} |")
     lines += [
         "",

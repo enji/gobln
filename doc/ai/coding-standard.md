@@ -42,15 +42,15 @@ Configure optional overrides in `gob.toml` under `[fmt]` (partial tables allowed
 
 ```toml
 [fmt]
-max_line_width = 120            # usize (default: 120)
-colon_space_after = true        # bool (default: true; `::` is always tight)
-chain_max_calls_per_line = 2    # usize (0 preserves existing breaks unless > max_line_width)
+max_line_width = 120 # usize (default: 120)
+colon_space_after = true # bool (default: true; `::` is always tight)
+chain_max_calls_per_line = 2 # usize (0 preserves existing breaks unless > max_line_width)
 chain_first_line_max_width = 60 # usize (0 always breaks before the first `.`)
-lambda_body_indent = "block"    # "block" | "param_align"
-lambda_closing = "same_line"    # "same_line" | "split"
+lambda_body_indent = "block" # "block" | "param_align"
+lambda_closing = "same_line" # "same_line" | "split"
 lambda_delim_indent = "grouped" # "grouped" | "per_delim"
-fn_param_layout = "tall"        # "tall" | "compact"
-trailing_comma = "multiline"    # "multiline" | "always" | "never"
+fn_param_layout = "tall" # "tall" | "compact"
+trailing_comma = "multiline" # "multiline" | "always" | "never"
 ```
 
 ### 2.2 Type Definitions & Construction (Named Tuples)

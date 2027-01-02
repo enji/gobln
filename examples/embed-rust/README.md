@@ -13,9 +13,9 @@ From the repository root:
 
 ```sh
 gob build --target wasi --reactor \
-  --export score,handle_event,check_code,burn_cpu \
-  -o examples/embed-rust/plugin.wasm \
-  examples/embed-rust/plugin.gob
+	--export score,handle_event,check_code,burn_cpu \
+	-o examples/embed-rust/plugin.wasm \
+	examples/embed-rust/plugin.gob
 ```
 
 `plugin.wasm` imports only `wasi_snapshot_preview1::{proc_exit, fd_write}` (zero

@@ -32,7 +32,7 @@ Request: `[[], 1, "Hi"]` (`0x93 0x90 0x01 0xa2 0x48 0x69`). Response: `[0, [[1, 
 
 ```sh
 printf '\x93\x90\x01\xa2Hi' | curl -sS -X POST \
-  -H 'Content-Type: application/msgpack' \
-  --data-binary @- \
-  http://127.0.0.1:8082/_rpc/todos/add | od -tx1 -An
+	-H 'Content-Type: application/msgpack' \
+	--data-binary @- \
+	http://127.0.0.1:8082/_rpc/todos/add | od -tx1 -An
 ```

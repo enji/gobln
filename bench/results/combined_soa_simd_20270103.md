@@ -1,8 +1,8 @@
 # `combined_soa`: Explicit `f32x4` SIMD (`gob-simd.gob`) vs. Auto-Vectorized `gob-full.gob` (`O3 + native`)
 
-Date: 2027-01-03  
-Build flags: `--target native --opt-level O3 --target-cpu native`  
-Toolchain: `./target/release/gob` + `target/release/libgobln_runtime.a`  
+Date: 2027-01-03\
+Build flags: `--target native --opt-level O3 --target-cpu native`\
+Toolchain: `./target/release/gob` + `target/release/libgobln_runtime.a`\
 Runner: `hyperfine --shell=none --warmup 2 --runs 5` (embedded PMU counters)
 
 ## 1. Summary of `bench/combined_soa/gob-simd.gob`
@@ -15,30 +15,30 @@ Runner: `hyperfine --shell=none --warmup 2 --runs 5` (embedded PMU counters)
 
 ## 2. Output Parity
 
-| Variant | Output | Match |
-| :--- | :--- | :---: |
+| Variant                           | Output                                             | Match |
+| :-------------------------------- | :------------------------------------------------- | :---: |
 | `bench/combined_soa/gob-full.gob` | `0.5 4.99237060546875 9.996085166931152 8466306.0` | exact |
 | `bench/combined_soa/gob-simd.gob` | `0.5 4.99237060546875 9.996085166931152 8466306.0` | exact |
 
 ## 3. LLVM IR Comparison (`O3 + native`)
 
-| Metric (text occurrences) | `gob-full.ll` (39,027 B) | `gob-simd.ll` (39,051 B) |
-| :--- | ---: | ---: |
-| `<8 x float>` (AVX2 256-bit) | 71 | 0 |
-| `<4 x float>` (SSE 128-bit) | 15 | 57 |
-| `call ptr @gob_soa_ensure_unique` (static sites) | 1 *(outside inner loop)* | 1 ***(inside `ci` chunk loop!)*** |
-| `call i64 @gob_soa_len` | 3 | 4 *(inside `ci` chunk loop)* |
-| `call ptr @gob_soa_col_ptr` | 6 | 6 *(inside `ci` chunk loop)* |
-| `call i64 @gob_soa_col_get` | 3 *(printf only)* | 8 *(scalar tail + printf)* |
-| `call ptr @gob_soa_col_set` | 0 | 1 *(scalar tail)* |
-| `@llvm.fma.v8f32` | 8 | 0 |
-| `@llvm.fma.v4f32` | 2 | 5 |
-| `@llvm.fma.f32` | 5 | 5 |
-| `@llvm.sqrt.v8f32` | 2 | 0 |
-| `@llvm.sqrt.v4f32` | 0 | 2 |
-| `fdiv arcp afn <8 x float>` | 1 | 0 |
-| `fdiv arcp afn <4 x float>` | 0 | 1 |
-| `vector.reduce.fadd` | 4 | 2 |
+| Metric (text occurrences)                        | `gob-full.ll` (39,027 B) |          `gob-simd.ll` (39,051 B) |
+| :----------------------------------------------- | -----------------------: | --------------------------------: |
+| `<8 x float>` (AVX2 256-bit)                     |                       71 |                                 0 |
+| `<4 x float>` (SSE 128-bit)                      |                       15 |                                57 |
+| `call ptr @gob_soa_ensure_unique` (static sites) | 1 _(outside inner loop)_ | 1 _**(inside `ci` chunk loop!)**_ |
+| `call i64 @gob_soa_len`                          |                        3 |      4 _(inside `ci` chunk loop)_ |
+| `call ptr @gob_soa_col_ptr`                      |                        6 |      6 _(inside `ci` chunk loop)_ |
+| `call i64 @gob_soa_col_get`                      |        3 _(printf only)_ |        8 _(scalar tail + printf)_ |
+| `call ptr @gob_soa_col_set`                      |                        0 |                 1 _(scalar tail)_ |
+| `@llvm.fma.v8f32`                                |                        8 |                                 0 |
+| `@llvm.fma.v4f32`                                |                        2 |                                 5 |
+| `@llvm.fma.f32`                                  |                        5 |                                 5 |
+| `@llvm.sqrt.v8f32`                               |                        2 |                                 0 |
+| `@llvm.sqrt.v4f32`                               |                        0 |                                 2 |
+| `fdiv arcp afn <8 x float>`                      |                        1 |                                 0 |
+| `fdiv arcp afn <4 x float>`                      |                        0 |                                 1 |
+| `vector.reduce.fadd`                             |                        4 |                                 2 |
 
 Key hot-loop excerpt from `gob_simd.ll` (lines 453–483):
 
@@ -64,12 +64,12 @@ bb101.i:
 
 ## 4. Benchmark Comparison (`O3 + native`, 2 warmups, 5 runs)
 
-| Variant | Median (ms) | Mean (ms) | Min (ms) | ±σ (ms) | Delta (median) | Instructions (med) | CPU Cycles (med) | Cache Misses | Branch Misses |
-| :--- | ---: | ---: | ---: | ---: | :--- | ---: | ---: | ---: | ---: |
-| `gob-full.gob` | 96.12 | 95.07 | 91.64 | 2.80 | baseline | 1,122,021,045 | 409,216,940 | 1,584,443 | 10,166 |
-| `gob-simd.gob` | 965.08 | 968.41 | 963.03 | 8.69 | **+868.96 ms (+904%, 10.0× slower)** | 16,122,382,035 | 4,216,690,154 | 1,766,095 | 11,820 |
+| Variant        | Median (ms) | Mean (ms) | Min (ms) | ±σ (ms) | Delta (median)                       | Instructions (med) | CPU Cycles (med) | Cache Misses | Branch Misses |
+| :------------- | ----------: | --------: | -------: | ------: | :----------------------------------- | -----------------: | ---------------: | -----------: | ------------: |
+| `gob-full.gob` |       96.12 |     95.07 |    91.64 |    2.80 | baseline                             |      1,122,021,045 |      409,216,940 |    1,584,443 |        10,166 |
+| `gob-simd.gob` |      965.08 |    968.41 |   963.03 |    8.69 | **+868.96 ms (+904%, 10.0× slower)** |     16,122,382,035 |    4,216,690,154 |    1,766,095 |        11,820 |
 
-*(Note: `gob_simd_bin` executed **14.4× more instructions** with almost unchanged cache misses — `1.77M` vs `1.58M` — confirming the gap is compute/call/branch overhead rather than memory bandwidth. Also, `perf` standalone was unavailable in the sandbox; PMU counters above are the embedded `hyperfine` counters.)*
+_(Note: `gob_simd_bin` executed **14.4× more instructions** with almost unchanged cache misses — `1.77M` vs `1.58M` — confirming the gap is compute/call/branch overhead rather than memory bandwidth. Also, `perf` standalone was unavailable in the sandbox; PMU counters above are the embedded `hyperfine` counters.)_
 
 ## 5. Key Takeaway
 

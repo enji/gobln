@@ -82,7 +82,7 @@ When modifying `crates/gobln-runtime`, rebuild `libgobln_runtime.a` explicitly (
 
 ```sh
 cargo build --offline -p gobln-runtime
-cargo build --offline --release -p gobln-runtime   # benchmarks: no alloc-telemetry
+cargo build --offline --release -p gobln-runtime # benchmarks: no alloc-telemetry
 # Telemetry gates only (isolated target dir, matching bench/run_p1_bench.py):
 cargo build --offline --release -p gobln-runtime --features alloc-telemetry --target-dir target/rt-telemetry
 ```

@@ -100,17 +100,17 @@ gob new hello
 cd hello
 gob check
 
-gob run                            # run project using gob.toml [build].target (default: llvm)
-gob run --target wasi              # run project via WASI with gobln_host
-gob build                          # build native binary into target/
-gob build --target wasi            # build WASI .wasm artifact into target/
-gob exec target/hello.wasm         # run prebuilt .wasm with gobln_host
-wasmtime target/hello.wasm         # run standalone .wasm (no gobln_host support)
-gob clean                          # remove project-local target/
-gob fmt src/                       # format .gob files in place
-gob fmt --check src/               # check formatting (exit 1 on diffs)
-gob fmt --stdin                    # format stdin -> stdout
-gob repl                           # start interactive REPL session
+gob run                    # run project using gob.toml [build].target (default: llvm)
+gob run --target wasi      # run project via WASI with gobln_host
+gob build                  # build native binary into target/
+gob build --target wasi    # build WASI .wasm artifact into target/
+gob exec target/hello.wasm # run prebuilt .wasm with gobln_host
+wasmtime target/hello.wasm # run standalone .wasm (no gobln_host support)
+gob clean                  # remove project-local target/
+gob fmt src/               # format .gob files in place
+gob fmt --check src/       # check formatting (exit 1 on diffs)
+gob fmt --stdin            # format stdin -> stdout
+gob repl                   # start interactive REPL session
 ```
 
 ### Formatting (`gob fmt`)
@@ -127,15 +127,15 @@ Optional `[fmt]` table in `gob.toml` (defaults shown; partial tables override on
 
 ```toml
 [fmt]
-max_line_width = 120            # usize (default: 120)
-colon_space_after = true        # bool (default: true; `::` is always tight)
-chain_max_calls_per_line = 2    # usize (0 preserves existing breaks unless > max_line_width)
+max_line_width = 120 # usize (default: 120)
+colon_space_after = true # bool (default: true; `::` is always tight)
+chain_max_calls_per_line = 2 # usize (0 preserves existing breaks unless > max_line_width)
 chain_first_line_max_width = 60 # usize (0 always breaks before the first `.`)
-lambda_body_indent = "block"    # "block" | "param_align"
-lambda_closing = "same_line"    # "same_line" | "split"
+lambda_body_indent = "block" # "block" | "param_align"
+lambda_closing = "same_line" # "same_line" | "split"
 lambda_delim_indent = "grouped" # "grouped" | "per_delim"
-fn_param_layout = "tall"        # "tall" | "compact"
-trailing_comma = "multiline"    # "multiline" | "always" | "never"
+fn_param_layout = "tall" # "tall" | "compact"
+trailing_comma = "multiline" # "multiline" | "always" | "never"
 ```
 
 ### Interactive REPL (`gob repl`)

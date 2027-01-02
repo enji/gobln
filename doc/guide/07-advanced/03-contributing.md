@@ -55,7 +55,7 @@ To preview locally, copy the directory into a scratch location with a throwaway 
 ```sh
 mkdir -p /tmp/guide-preview/src
 cp -r doc/guide/. /tmp/guide-preview/src/
-cat > /tmp/guide-preview/book.toml <<'EOF'
+cat >/tmp/guide-preview/book.toml <<'EOF'
 [book]
 title = "Gobln Guide"
 src = "src"

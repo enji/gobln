@@ -50,9 +50,9 @@ fn main() with(Console) {
 ## Checking and running
 
 ```sh
-gob check                # parse and type-check without emitting a binary
-gob run                  # compile and execute the project
-gob build                # build a native binary at target/hello
+gob check # parse and type-check without emitting a binary
+gob run   # compile and execute the project
+gob build # build a native binary at target/hello
 ```
 
 `gob run` resolves the project through `gob.toml` and honors `[build].target` (default `llvm`). To run on WASI instead:

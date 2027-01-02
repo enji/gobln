@@ -5,11 +5,11 @@
 ## Usage
 
 ```sh
-gob exec src/main.gob              # compile and run one .gob source file
-gob exec --target wasi app.gob     # single file on WASI with gobln_host
-gob exec target/hello.wasm         # run a prebuilt .wasm with gobln_host
+gob exec src/main.gob          # compile and run one .gob source file
+gob exec --target wasi app.gob # single file on WASI with gobln_host
+gob exec target/hello.wasm     # run a prebuilt .wasm with gobln_host
 gob exec --allow-precompiled target/hello.cwasm
-gob exec app.gob -- arg1 arg2      # forward arguments to Sys::args()
+gob exec app.gob -- arg1 arg2 # forward arguments to Sys::args()
 ```
 
 Arguments:

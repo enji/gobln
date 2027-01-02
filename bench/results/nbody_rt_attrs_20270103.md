@@ -6,34 +6,34 @@
 
 ## Comparison Table (`O3 + native`)
 
-| Variant | Median [ms] | Min [ms] | ±σ [ms] | Ratio (Gobln/Rust) | Delta vs Prior Gobln `O3+native` |
-| :--- | ---: | ---: | ---: | ---: | :--- |
-| Prior Gobln `O3+native` (`nbody_vec_len_prop_20270103.md`) | 2434.54 | 2429.78 | 3.28 | 1.301× | — |
-| **New Gobln `O3+native` (LLVM 23 runtime attrs)** | **2404.78** | 2401.74 | 2.05 | **1.288×** | **`-29.76 ms` (`-1.22%`)** |
-| Prior Rust `O3+native` | 1871.49 | 1864.23 | 5.01 | 1.000× | — |
-| New Rust `O3+native` | 1866.42 | 1864.96 | 1.01 | 1.000× | — |
+| Variant                                                    | Median [ms] | Min [ms] | ±σ [ms] | Ratio (Gobln/Rust) | Delta vs Prior Gobln `O3+native` |
+| :--------------------------------------------------------- | ----------: | -------: | ------: | -----------------: | :------------------------------- |
+| Prior Gobln `O3+native` (`nbody_vec_len_prop_20270103.md`) |     2434.54 |  2429.78 |    3.28 |             1.301× | —                                |
+| **New Gobln `O3+native` (LLVM 23 runtime attrs)**          | **2404.78** |  2401.74 |    2.05 |         **1.288×** | **`-29.76 ms` (`-1.22%`)**       |
+| Prior Rust `O3+native`                                     |     1871.49 |  1864.23 |    5.01 |             1.000× | —                                |
+| New Rust `O3+native`                                       |     1866.42 |  1864.96 |    1.01 |             1.000× | —                                |
 
 ## Perf Counters (Median)
 
-| Variant | Instructions | CPU Cycles | Branch Misses |
-| :--- | ---: | ---: | ---: |
-| Prior Gobln `O3+native` | 26,500,420,522 | 10,645,685,151 | 13,438 |
-| **New Gobln `O3+native`** | **24,200,420,206** (`-2.30B` / `-8.68%`) | **10,524,210,725** (`-121.5M`) | 13,154 |
-| Prior Rust `O3+native` | 14,250,323,503 | 8,198,992,079 | 6,227 |
-| New Rust `O3+native` | 14,250,323,203 | 8,162,753,540 | 6,325 |
+| Variant                   |                             Instructions |                     CPU Cycles | Branch Misses |
+| :------------------------ | ---------------------------------------: | -----------------------------: | ------------: |
+| Prior Gobln `O3+native`   |                           26,500,420,522 |                 10,645,685,151 |        13,438 |
+| **New Gobln `O3+native`** | **24,200,420,206** (`-2.30B` / `-8.68%`) | **10,524,210,725** (`-121.5M`) |        13,154 |
+| Prior Rust `O3+native`    |                           14,250,323,503 |                  8,198,992,079 |         6,227 |
+| New Rust `O3+native`      |                           14,250,323,203 |                  8,162,753,540 |         6,325 |
 
 ## IR & Disassembly Highlights (`gob_len.ll` vs `gob_attrs.ll`)
 
-| Metric | Prior (`gob_len.ll` / `gob_len_entry.s`) | New (`gob_attrs.ll` / `gob_attrs_entry.s`) |
-| :--- | ---: | ---: |
-| IR lines | 981 | 903 |
-| `llvm.trap` calls (module) | 6 | **0** |
-| `llvm.assume` calls (module) | 10 | 3 |
-| `load ptr` / `load i64` inside 50M-step loop | 2 / 1 | **0 / 0** |
-| `llvm.sqrt` / `fdiv` calls (module) | 9 / 10 | 9 / 10 |
-| Hot-function assembly lines | 573 | 555 |
-| `vsqrt` / `vdiv` / `ud2` (hot fn) | 3 / 5 / 1 | 3 / 5 / **0** |
-| Branches (`j*` / `jmp`, hot fn) | 28 | **24** |
+| Metric                                       | Prior (`gob_len.ll` / `gob_len_entry.s`) | New (`gob_attrs.ll` / `gob_attrs_entry.s`) |
+| :------------------------------------------- | ---------------------------------------: | -----------------------------------------: |
+| IR lines                                     |                                      981 |                                        903 |
+| `llvm.trap` calls (module)                   |                                        6 |                                      **0** |
+| `llvm.assume` calls (module)                 |                                       10 |                                          3 |
+| `load ptr` / `load i64` inside 50M-step loop |                                    2 / 1 |                                  **0 / 0** |
+| `llvm.sqrt` / `fdiv` calls (module)          |                                   9 / 10 |                                     9 / 10 |
+| Hot-function assembly lines                  |                                      573 |                                        555 |
+| `vsqrt` / `vdiv` / `ud2` (hot fn)            |                                3 / 5 / 1 |                              3 / 5 / **0** |
+| Branches (`j*` / `jmp`, hot fn)              |                                       28 |                                     **24** |
 
 ## Findings
 

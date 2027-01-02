@@ -64,7 +64,9 @@ IR_METRIC_RE = re.compile(r"^\s*(StructNew|EnumNew|CallIndirect|RcInc|RcDec)\b")
 FLOAT_RE = re.compile(r"-?\d+\.\d+")
 
 
-def run(cmd: list[str], *, env: dict[str, str] | None = None, capture: bool = False) -> subprocess.CompletedProcess[str]:
+def run(
+    cmd: list[str], *, env: dict[str, str] | None = None, capture: bool = False
+) -> subprocess.CompletedProcess[str]:
     merged = os.environ.copy()
     if env:
         merged.update(env)
@@ -80,7 +82,11 @@ def run(cmd: list[str], *, env: dict[str, str] | None = None, capture: bool = Fa
 
 def first_line(cmd: list[str]) -> str:
     try:
-        return subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT).strip().splitlines()[0]
+        return (
+            subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT)
+            .strip()
+            .splitlines()[0]
+        )
     except Exception:
         return "unknown"
 
@@ -111,9 +117,19 @@ def parse_nbody_energies(text: str) -> tuple[float, float]:
     return vals[0], vals[1]
 
 
-def check_wasm_live_allocs_exact(wasm_path: Path, wat_path: Path, expected_stdout: str) -> int:
+def check_wasm_live_allocs_exact(
+    wasm_path: Path, wat_path: Path, expected_stdout: str
+) -> int:
     proc = subprocess.run(
-        ["wasmtime", "run", "--preload", f"bench={wasm_path}", "--invoke", "check", str(wat_path)],
+        [
+            "wasmtime",
+            "run",
+            "--preload",
+            f"bench={wasm_path}",
+            "--invoke",
+            "check",
+            str(wat_path),
+        ],
         cwd=ROOT,
         text=True,
         capture_output=True,
@@ -124,7 +140,7 @@ def check_wasm_live_allocs_exact(wasm_path: Path, wat_path: Path, expected_stdou
         guest = out[:-2].strip()
         live = 0
     elif expected_stdout and out.startswith(expected_stdout):
-        tail = out[len(expected_stdout):].strip()
+        tail = out[len(expected_stdout) :].strip()
         guest = expected_stdout
         live = int(tail)
     elif out == "0":
@@ -135,7 +151,9 @@ def check_wasm_live_allocs_exact(wasm_path: Path, wat_path: Path, expected_stdou
             f"unexpected live_allocs output for {wasm_path.name}: stdout={out!r}, expected_prefix={expected_stdout!r}"
         )
     if expected_stdout and guest != expected_stdout:
-        raise AssertionError(f"guest stdout mismatch for {wasm_path.name}: {guest!r} != {expected_stdout!r}")
+        raise AssertionError(
+            f"guest stdout mismatch for {wasm_path.name}: {guest!r} != {expected_stdout!r}"
+        )
     return live
 
 
@@ -194,19 +212,52 @@ def main() -> int:
     wat_path = BUILD_DIR / "live_check.wat"
     wat_path.write_text(LIVE_CHECK_WAT)
 
-    print("==> Building release gob, gobln-runtime (default + alloc-telemetry), and Rust baseline...")
+    print(
+        "==> Building release gob, gobln-runtime (default + alloc-telemetry), and Rust baseline..."
+    )
     run(["cargo", "build", "--offline", "--release", "-p", "gobln-runtime", "--quiet"])
-    run([
-        "cargo", "build", "--offline", "--release", "-p", "gobln-runtime",
-        "--features", "alloc-telemetry",
-        "--target-dir", str(RUNTIME_TELEMETRY_TARGET),
-        "--quiet",
-    ])
-    run(["cargo", "build", "--offline", "--release", "-p", "gobln-cli", "--bin", "gob", "--quiet"])
+    run(
+        [
+            "cargo",
+            "build",
+            "--offline",
+            "--release",
+            "-p",
+            "gobln-runtime",
+            "--features",
+            "alloc-telemetry",
+            "--target-dir",
+            str(RUNTIME_TELEMETRY_TARGET),
+            "--quiet",
+        ]
+    )
+    run(
+        [
+            "cargo",
+            "build",
+            "--offline",
+            "--release",
+            "-p",
+            "gobln-cli",
+            "--bin",
+            "gob",
+            "--quiet",
+        ]
+    )
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     for w in WORKLOADS:
         name = w["name"]
-        run(["rustc", "--edition=2024", "-C", "opt-level=3", str(BENCH_DIR / name / "rust.rs"), "-o", str(BUILD_DIR / f"{name}_rust")])
+        run(
+            [
+                "rustc",
+                "--edition=2024",
+                "-C",
+                "opt-level=3",
+                str(BENCH_DIR / name / "rust.rs"),
+                "-o",
+                str(BUILD_DIR / f"{name}_rust"),
+            ]
+        )
 
     env_meta = {
         "date": dt.date.today().isoformat(),
@@ -218,7 +269,9 @@ def main() -> int:
         "wasmtime": first_line(["wasmtime", "--version"]),
         "llvm_opt": " ".join(
             line.strip()
-            for line in subprocess.check_output(["opt", "--version"], text=True).splitlines()
+            for line in subprocess.check_output(
+                ["opt", "--version"], text=True
+            ).splitlines()
             if "LLVM version" in line or "Host CPU" in line
         ),
         "hyperfine": first_line(["hyperfine", "--version"]),
@@ -228,7 +281,9 @@ def main() -> int:
         "cwasm_runner": "wasmtime run --allow-precompiled <file>.cwasm (includes subprocess + engine startup)",
     }
 
-    print("==> Building Gobln workloads (.wasm, .cwasm, native) + collecting post-opt IR...")
+    print(
+        "==> Building Gobln workloads (.wasm, .cwasm, native) + collecting post-opt IR..."
+    )
     ir_metrics: dict[str, dict[str, int]] = {}
     sizes: dict[str, dict[str, int | None]] = {}
     for w in WORKLOADS:
@@ -240,13 +295,35 @@ def main() -> int:
         nat_p = BUILD_DIR / f"{name}_native"
         rust_p = BUILD_DIR / f"{name}_rust"
 
-        ir_proc = run([str(GOB_BIN), "build", "--target", "wasi", "--emit-ir", str(src), "-o", str(wasm_p)], capture=True)
+        ir_proc = run(
+            [
+                str(GOB_BIN),
+                "build",
+                "--target",
+                "wasi",
+                "--emit-ir",
+                str(src),
+                "-o",
+                str(wasm_p),
+            ],
+            capture=True,
+        )
         ir_p.write_text(ir_proc.stdout)
         ir_metrics[name] = count_ir_metrics(ir_p)
 
         run(["wasmtime", "compile", str(wasm_p), "-o", str(cwasm_p)])
         run(
-            [str(GOB_BIN), "build", "--target", "native", "--opt-level", "O3", str(src), "-o", str(nat_p)],
+            [
+                str(GOB_BIN),
+                "build",
+                "--target",
+                "native",
+                "--opt-level",
+                "O3",
+                str(src),
+                "-o",
+                str(nat_p),
+            ],
             env={"GOBLN_RUNTIME_LIB": str(RUNTIME_LIB)},
         )
 
@@ -254,21 +331,49 @@ def main() -> int:
             "wasm_bytes": wasm_p.stat().st_size,
             "cwasm_bytes": cwasm_p.stat().st_size,
             "native_bytes": nat_p.stat().st_size,
-            "native_stripped_bytes": stripped_size(nat_p, BUILD_DIR / f"{name}_native.stripped"),
+            "native_stripped_bytes": stripped_size(
+                nat_p, BUILD_DIR / f"{name}_native.stripped"
+            ),
             "rust_bytes": rust_p.stat().st_size,
-            "rust_stripped_bytes": stripped_size(rust_p, BUILD_DIR / f"{name}_rust.stripped"),
+            "rust_stripped_bytes": stripped_size(
+                rust_p, BUILD_DIR / f"{name}_rust.stripped"
+            ),
         }
 
     # Build nbody N=1000 smoke artifacts for fast pre-timing leak check.
     nbody_smoke_gob = BUILD_DIR / "nbody_smoke.gob"
-    nbody_smoke_gob.write_text((BENCH_DIR / "nbody" / "gob.gob").read_text().replace("const STEPS: i64 = 50000000i64;", "const STEPS: i64 = 1000i64;"))
+    nbody_smoke_gob.write_text(
+        (BENCH_DIR / "nbody" / "gob.gob")
+        .read_text()
+        .replace("const STEPS: i64 = 50000000i64;", "const STEPS: i64 = 1000i64;")
+    )
     nbody_smoke_wasm = BUILD_DIR / "nbody_smoke.wasm"
     nbody_smoke_cwasm = BUILD_DIR / "nbody_smoke.cwasm"
     nbody_smoke_nat = BUILD_DIR / "nbody_smoke_native"
-    run([str(GOB_BIN), "build", "--target", "wasi", str(nbody_smoke_gob), "-o", str(nbody_smoke_wasm)])
+    run(
+        [
+            str(GOB_BIN),
+            "build",
+            "--target",
+            "wasi",
+            str(nbody_smoke_gob),
+            "-o",
+            str(nbody_smoke_wasm),
+        ]
+    )
     run(["wasmtime", "compile", str(nbody_smoke_wasm), "-o", str(nbody_smoke_cwasm)])
     run(
-        [str(GOB_BIN), "build", "--target", "native", "--opt-level", "O3", str(nbody_smoke_gob), "-o", str(nbody_smoke_nat)],
+        [
+            str(GOB_BIN),
+            "build",
+            "--target",
+            "native",
+            "--opt-level",
+            "O3",
+            str(nbody_smoke_gob),
+            "-o",
+            str(nbody_smoke_nat),
+        ],
         env={"GOBLN_RUNTIME_LIB": str(RUNTIME_LIB)},
     )
 
@@ -289,7 +394,9 @@ def main() -> int:
             gate_nat = BUILD_DIR / f"{name}_native"
             rust_cmd = [str(BUILD_DIR / f"{name}_rust")]
 
-        out_wasm = run(["wasmtime", "run", "--allow-precompiled", str(gate_cwasm)], capture=True).stdout.strip()
+        out_wasm = run(
+            ["wasmtime", "run", "--allow-precompiled", str(gate_cwasm)], capture=True
+        ).stdout.strip()
         out_nat = run([str(gate_nat)], capture=True).stdout.strip()
         out_rust = run(rust_cmd, capture=True).stdout.strip()
 
@@ -297,12 +404,19 @@ def main() -> int:
             ew0, ew1 = parse_nbody_energies(out_wasm)
             en0, en1 = parse_nbody_energies(out_nat)
             er0, er1 = parse_nbody_energies(out_rust)
-            for label, a, b in [("wasm vs rust e0", ew0, er0), ("wasm vs rust e1", ew1, er1), ("native vs rust e0", en0, er0), ("native vs rust e1", en1, er1)]:
+            for label, a, b in [
+                ("wasm vs rust e0", ew0, er0),
+                ("wasm vs rust e1", ew1, er1),
+                ("native vs rust e0", en0, er0),
+                ("native vs rust e1", en1, er1),
+            ]:
                 if abs(a - b) > 1e-9:
                     raise AssertionError(f"nbody smoke mismatch ({label}): {a} vs {b}")
         else:
             if not (out_wasm == out_nat == out_rust):
-                raise AssertionError(f"{name} stdout mismatch: wasm={out_wasm!r}, native={out_nat!r}, rust={out_rust!r}")
+                raise AssertionError(
+                    f"{name} stdout mismatch: wasm={out_wasm!r}, native={out_nat!r}, rust={out_rust!r}"
+                )
 
         wasm_live = check_wasm_live_allocs_exact(gate_wasm, wat_path, out_wasm)
 
@@ -312,13 +426,19 @@ def main() -> int:
         nat_gate_out = run([str(nat_gate_bin)], capture=True).stdout
         m = re.search(r"TELEMETRY=(\d+)\s+LIVE_DELTA=(-?\d+)", nat_gate_out)
         if not m:
-            raise AssertionError(f"missing TELEMETRY/LIVE_DELTA for {name}: {nat_gate_out!r}")
+            raise AssertionError(
+                f"missing TELEMETRY/LIVE_DELTA for {name}: {nat_gate_out!r}"
+            )
         if int(m.group(1)) != 1:
-            raise AssertionError(f"Phase A native gate ran WITHOUT alloc-telemetry for {name}: {nat_gate_out!r}")
+            raise AssertionError(
+                f"Phase A native gate ran WITHOUT alloc-telemetry for {name}: {nat_gate_out!r}"
+            )
         nat_live = int(m.group(2))
 
         if wasm_live != 0 or nat_live != 0:
-            raise AssertionError(f"LEAK DETECTED in {name}: wasm_live={wasm_live}, native_live={nat_live}")
+            raise AssertionError(
+                f"LEAK DETECTED in {name}: wasm_live={wasm_live}, native_live={nat_live}"
+            )
 
         leak_results[name] = {
             "checksum": out_rust.replace("\n", " / "),
@@ -326,7 +446,9 @@ def main() -> int:
             "native_live_allocs_delta": nat_live,
             "rust_live_allocs": "N/A (Drop)",
         }
-        print(f"    {name:12s} OK  checksum={leak_results[name]['checksum']}  wasm_live={wasm_live}  native_delta={nat_live}")
+        print(
+            f"    {name:12s} OK  checksum={leak_results[name]['checksum']}  wasm_live={wasm_live}  native_delta={nat_live}"
+        )
 
     print("==> Phase B: hyperfine timing...")
     timings: dict[str, dict[str, dict[str, float]]] = {}
@@ -349,7 +471,9 @@ def main() -> int:
                 out = run(cmd, capture=True).stdout.strip()
                 e0, e1 = parse_nbody_energies(out)
                 if abs(e0 - exp0) > 1e-9 or abs(e1 - exp1) > 1e-9:
-                    raise AssertionError(f"nbody full mismatch ({tname}): got ({e0}, {e1}), expected ({exp0}, {exp1})")
+                    raise AssertionError(
+                        f"nbody full mismatch ({tname}): got ({e0}, {e1}), expected ({exp0}, {exp1})"
+                    )
             full_checksums[name] = f"{exp0:.9f} / {exp1:.9f}"
         else:
             full_checksums[name] = str(leak_results[name]["checksum"])
@@ -358,17 +482,31 @@ def main() -> int:
         cmd_nat = str(nat_p)
         cmd_rust = str(rust_p)
 
-        print(f"    hyperfine {name} ({w['params']}, warmup={w['warmup']}, runs={w['runs']})...")
-        run([
-            "hyperfine",
-            "--style", "basic",
-            "--warmup", str(w["warmup"]),
-            "--runs", str(w["runs"]),
-            "--export-json", str(hf_json),
-            "--command-name", "gobln_cwasm", cmd_cwasm,
-            "--command-name", "gobln_native", cmd_nat,
-            "--command-name", "rust_aos", cmd_rust,
-        ])
+        print(
+            f"    hyperfine {name} ({w['params']}, warmup={w['warmup']}, runs={w['runs']})..."
+        )
+        run(
+            [
+                "hyperfine",
+                "--style",
+                "basic",
+                "--warmup",
+                str(w["warmup"]),
+                "--runs",
+                str(w["runs"]),
+                "--export-json",
+                str(hf_json),
+                "--command-name",
+                "gobln_cwasm",
+                cmd_cwasm,
+                "--command-name",
+                "gobln_native",
+                cmd_nat,
+                "--command-name",
+                "rust_aos",
+                cmd_rust,
+            ]
+        )
         data = json.loads(hf_json.read_text())
         by_target: dict[str, dict[str, float]] = {}
         for res in data["results"]:
@@ -395,13 +533,23 @@ def main() -> int:
                 }
         rust_mean = by_target["rust_aos"]["mean_ms"]
         for stats in by_target.values():
-            stats["ratio_vs_rust"] = stats["mean_ms"] / rust_mean if rust_mean > 0 else 0.0
+            stats["ratio_vs_rust"] = (
+                stats["mean_ms"] / rust_mean if rust_mean > 0 else 0.0
+            )
         timings[name] = by_target
 
     stamp = dt.date.today().strftime("%Y%m%d")
     summary = {
         "env": env_meta,
-        "workloads": {w["name"]: {"params": w["params"], "warmup": w["warmup"], "runs": w["runs"], "checksum": full_checksums[w["name"]]} for w in WORKLOADS},
+        "workloads": {
+            w["name"]: {
+                "params": w["params"],
+                "warmup": w["warmup"],
+                "runs": w["runs"],
+                "checksum": full_checksums[w["name"]],
+            }
+            for w in WORKLOADS
+        },
         "ir_metrics": ir_metrics,
         "sizes": sizes,
         "leak_gate": leak_results,
@@ -445,17 +593,21 @@ def main() -> int:
         ]:
             st = timings[name][tkey]
             if tkey == "gobln_cwasm":
-                sz_str = f"{sz['cwasm_bytes']/1024:.1f} (`.wasm`: {sz['wasm_bytes']/1024:.1f})"
+                sz_str = f"{sz['cwasm_bytes'] / 1024:.1f} (`.wasm`: {sz['wasm_bytes'] / 1024:.1f})"
                 live_str = str(lk["wasm_live_allocs"])
                 ir_cols = f"{irm['StructNew']} | {irm['EnumNew']} | {irm['CallIndirect']} | {irm['RcInc']} / {irm['RcDec']}"
             elif tkey == "gobln_native":
                 ns = sz["native_stripped_bytes"]
-                sz_str = f"{sz['native_bytes']/1024:.1f}" + (f" (strip: {ns/1024:.1f})" if ns is not None else "")
+                sz_str = f"{sz['native_bytes'] / 1024:.1f}" + (
+                    f" (strip: {ns / 1024:.1f})" if ns is not None else ""
+                )
                 live_str = f"{lk['native_live_allocs_delta']} (delta)"
                 ir_cols = f"{irm['StructNew']} | {irm['EnumNew']} | {irm['CallIndirect']} | {irm['RcInc']} / {irm['RcDec']}"
             else:
                 rs = sz["rust_stripped_bytes"]
-                sz_str = f"{sz['rust_bytes']/1024:.1f}" + (f" (strip: {rs/1024:.1f})" if rs is not None else "")
+                sz_str = f"{sz['rust_bytes'] / 1024:.1f}" + (
+                    f" (strip: {rs / 1024:.1f})" if rs is not None else ""
+                )
                 live_str = "N/A (Drop)"
                 ir_cols = "- | - | - | -"
             lines.append(

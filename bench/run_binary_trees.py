@@ -44,11 +44,15 @@ RUNS = 5
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
-def run(cmd: list[str], *, env: dict[str, str] | None = None, capture: bool = False) -> subprocess.CompletedProcess[str]:
+def run(
+    cmd: list[str], *, env: dict[str, str] | None = None, capture: bool = False
+) -> subprocess.CompletedProcess[str]:
     merged = os.environ.copy()
     if env:
         merged.update(env)
-    return subprocess.run(cmd, cwd=ROOT, env=merged, text=True, capture_output=capture, check=True)
+    return subprocess.run(
+        cmd, cwd=ROOT, env=merged, text=True, capture_output=capture, check=True
+    )
 
 
 def first_line(cmd: list[str]) -> str:
@@ -100,9 +104,20 @@ def find_tcmalloc_minimal(override: str | None) -> Path | None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Gobln vs. Rust recursive-enum binary_trees benchmark harness.")
-    parser.add_argument("--baseline", type=Path, default=None, help="Optional prior benchmark JSON for read-only delta table.")
-    parser.add_argument("--tcmalloc-lib", default=None, help="Optional path to libtcmalloc_minimal.so for LD_PRELOAD targets.")
+    parser = argparse.ArgumentParser(
+        description="Gobln vs. Rust recursive-enum binary_trees benchmark harness."
+    )
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        default=None,
+        help="Optional prior benchmark JSON for read-only delta table.",
+    )
+    parser.add_argument(
+        "--tcmalloc-lib",
+        default=None,
+        help="Optional path to libtcmalloc_minimal.so for LD_PRELOAD targets.",
+    )
     args = parser.parse_args()
 
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
@@ -112,7 +127,19 @@ def main() -> int:
 
     print("==> Building release gob and telemetry-free gobln-runtime...")
     run(["cargo", "build", "--offline", "--release", "-p", "gobln-runtime", "--quiet"])
-    run(["cargo", "build", "--offline", "--release", "-p", "gobln-cli", "--bin", "gob", "--quiet"])
+    run(
+        [
+            "cargo",
+            "build",
+            "--offline",
+            "--release",
+            "-p",
+            "gobln-cli",
+            "--bin",
+            "gob",
+            "--quiet",
+        ]
+    )
 
     # (key, label, cmd, artifact, note, allocator, ld_preload)
     targets: list[tuple[str, str, list[str], Path, str, str, str | None]] = []
@@ -124,45 +151,63 @@ def main() -> int:
         [str(GOB_BIN), "build", "--target", "native", str(GOB_SRC), "-o", str(gob_nat)],
         env={"GOBLN_RUNTIME_LIB": str(RUNTIME_LIB)},
     )
-    targets.append((
-        "gobln_native",
-        "Gobln Native (O2)",
-        [str(gob_nat)],
-        gob_nat,
-        "recursive `enum Tree`, Perceus RC, unboxed `Leaf` sentinel",
-        "glibc",
-        None,
-    ))
+    targets.append(
+        (
+            "gobln_native",
+            "Gobln Native (O2)",
+            [str(gob_nat)],
+            gob_nat,
+            "recursive `enum Tree`, Perceus RC, unboxed `Leaf` sentinel",
+            "glibc",
+            None,
+        )
+    )
 
     # 1b. Gobln Native (O2, tcmalloc_min via LD_PRELOAD)
     if tcmalloc_lib is not None:
-        targets.append((
-            "gobln_native_tcmalloc",
-            "Gobln Native (O2, `tcmalloc_min`)",
-            ["env", f"LD_PRELOAD={tcmalloc_lib}", str(gob_nat)],
-            gob_nat,
-            "same binary as Gobln Native (O2), `LD_PRELOAD` `tcmalloc_min`",
-            f"tcmalloc_minimal ({tcmalloc_lib})",
-            str(tcmalloc_lib),
-        ))
+        targets.append(
+            (
+                "gobln_native_tcmalloc",
+                "Gobln Native (O2, `tcmalloc_min`)",
+                ["env", f"LD_PRELOAD={tcmalloc_lib}", str(gob_nat)],
+                gob_nat,
+                "same binary as Gobln Native (O2), `LD_PRELOAD` `tcmalloc_min`",
+                f"tcmalloc_minimal ({tcmalloc_lib})",
+                str(tcmalloc_lib),
+            )
+        )
     else:
-        skipped.append(("gobln_native_tcmalloc", "libtcmalloc_minimal.so not installed"))
+        skipped.append(
+            ("gobln_native_tcmalloc", "libtcmalloc_minimal.so not installed")
+        )
 
     # 2. Gobln Core Wasm (.cwasm)
     if shutil.which("wasmtime"):
         gob_wasm = BUILD_DIR / "bt_gob.wasm"
         gob_cwasm = BUILD_DIR / "bt_gob.cwasm"
-        run([str(GOB_BIN), "build", "--target", "wasi", str(GOB_SRC), "-o", str(gob_wasm)])
+        run(
+            [
+                str(GOB_BIN),
+                "build",
+                "--target",
+                "wasi",
+                str(GOB_SRC),
+                "-o",
+                str(gob_wasm),
+            ]
+        )
         run(["wasmtime", "compile", str(gob_wasm), "-o", str(gob_cwasm)])
-        targets.append((
-            "gobln_cwasm",
-            "Gobln `.cwasm`",
-            ["wasmtime", "run", "--allow-precompiled", str(gob_cwasm)],
-            gob_cwasm,
-            f"WASI + `wasmtime compile`, unboxed `Leaf` sentinel (`.wasm`: {gob_wasm.stat().st_size} B)",
-            "wasm_freelist",
-            None,
-        ))
+        targets.append(
+            (
+                "gobln_cwasm",
+                "Gobln `.cwasm`",
+                ["wasmtime", "run", "--allow-precompiled", str(gob_cwasm)],
+                gob_cwasm,
+                f"WASI + `wasmtime compile`, unboxed `Leaf` sentinel (`.wasm`: {gob_wasm.stat().st_size} B)",
+                "wasm_freelist",
+                None,
+            )
+        )
     else:
         skipped.append(("gobln_cwasm", "wasmtime not installed"))
 
@@ -170,36 +215,62 @@ def main() -> int:
     if shutil.which("rustc"):
         rust_o2 = BUILD_DIR / "bt_rust_o2"
         rust_o3 = BUILD_DIR / "bt_rust_o3"
-        run(["rustc", "--edition=2024", "-C", "opt-level=2", str(RUST_SRC), "-o", str(rust_o2)])
-        run(["rustc", "--edition=2024", "-C", "opt-level=3", str(RUST_SRC), "-o", str(rust_o3)])
-        targets.append((
-            "rust_o2",
-            "Rust `Box` (O2)",
-            [str(rust_o2)],
-            rust_o2,
-            "`-C opt-level=2`, `black_box(MAX_DEPTH)`, boxed `Leaf`",
-            "glibc",
-            None,
-        ))
-        targets.append((
-            "rust_o3",
-            "Rust `Box` (O3)",
-            [str(rust_o3)],
-            rust_o3,
-            "`-C opt-level=3`, `black_box(MAX_DEPTH)`, boxed `Leaf`",
-            "glibc",
-            None,
-        ))
-        if tcmalloc_lib is not None:
-            targets.append((
-                "rust_o2_tcmalloc",
-                "Rust `Box` (O2, `tcmalloc_min`) [ref]",
-                ["env", f"LD_PRELOAD={tcmalloc_lib}", str(rust_o2)],
+        run(
+            [
+                "rustc",
+                "--edition=2024",
+                "-C",
+                "opt-level=2",
+                str(RUST_SRC),
+                "-o",
+                str(rust_o2),
+            ]
+        )
+        run(
+            [
+                "rustc",
+                "--edition=2024",
+                "-C",
+                "opt-level=3",
+                str(RUST_SRC),
+                "-o",
+                str(rust_o3),
+            ]
+        )
+        targets.append(
+            (
+                "rust_o2",
+                "Rust `Box` (O2)",
+                [str(rust_o2)],
                 rust_o2,
-                "same binary as Rust `Box` (O2), `LD_PRELOAD` `tcmalloc_min` (ref)",
-                f"tcmalloc_minimal ({tcmalloc_lib})",
-                str(tcmalloc_lib),
-            ))
+                "`-C opt-level=2`, `black_box(MAX_DEPTH)`, boxed `Leaf`",
+                "glibc",
+                None,
+            )
+        )
+        targets.append(
+            (
+                "rust_o3",
+                "Rust `Box` (O3)",
+                [str(rust_o3)],
+                rust_o3,
+                "`-C opt-level=3`, `black_box(MAX_DEPTH)`, boxed `Leaf`",
+                "glibc",
+                None,
+            )
+        )
+        if tcmalloc_lib is not None:
+            targets.append(
+                (
+                    "rust_o2_tcmalloc",
+                    "Rust `Box` (O2, `tcmalloc_min`) [ref]",
+                    ["env", f"LD_PRELOAD={tcmalloc_lib}", str(rust_o2)],
+                    rust_o2,
+                    "same binary as Rust `Box` (O2), `LD_PRELOAD` `tcmalloc_min` (ref)",
+                    f"tcmalloc_minimal ({tcmalloc_lib})",
+                    str(tcmalloc_lib),
+                )
+            )
         else:
             skipped.append(("rust_o2_tcmalloc", "libtcmalloc_minimal.so not installed"))
     else:
@@ -222,19 +293,27 @@ def main() -> int:
     print(ref_out.rstrip())
 
     if not shutil.which("hyperfine"):
-        print("NOTE: hyperfine not installed; stdout parity verified, skipping timing run.")
+        print(
+            "NOTE: hyperfine not installed; stdout parity verified, skipping timing run."
+        )
         return 0
 
-    print(f"==> Timing {len(targets)} targets with hyperfine (warmup={WARMUP}, runs={RUNS})...")
+    print(
+        f"==> Timing {len(targets)} targets with hyperfine (warmup={WARMUP}, runs={RUNS})..."
+    )
     timings: dict[str, dict[str, object]] = {}
     for key, label, cmd, artifact, note, allocator, ld_preload in targets:
         hf_json = BUILD_DIR / f"hf_{key}.json"
         hf_cmd = [
             "hyperfine",
-            "--style", "none",
-            "--warmup", str(WARMUP),
-            "--runs", str(RUNS),
-            "--export-json", str(hf_json),
+            "--style",
+            "none",
+            "--warmup",
+            str(WARMUP),
+            "--runs",
+            str(RUNS),
+            "--export-json",
+            str(hf_json),
         ]
         if ld_preload is None:
             hf_cmd += ["--shell=none", shlex.join(cmd)]
@@ -245,7 +324,9 @@ def main() -> int:
         if "summary" in res and "time_wall_clock" in res["summary"]:
             tw = res["summary"]["time_wall_clock"]
             mem = res["summary"].get("memory_peak_resident")
-            runs_ms = [m["time_wall_clock"]["value"] * 1000.0 for m in res["measurements"]]
+            runs_ms = [
+                m["time_wall_clock"]["value"] * 1000.0 for m in res["measurements"]
+            ]
             peak_rss_mib = (mem["median"] / (1024.0 * 1024.0)) if mem else None
             mean_ms = tw["mean"] * 1000.0
             stddev_ms = (tw["stddev"] or 0.0) * 1000.0
@@ -299,8 +380,14 @@ def main() -> int:
                 "speedup": b_med / a_med,
                 "before_rss_mib": float(b_rss) if b_rss is not None else None,
                 "after_rss_mib": float(a_rss) if a_rss is not None else None,
-                "rss_delta_mib": (float(a_rss) - float(b_rss)) if (a_rss is not None and b_rss is not None) else None,
-                "rss_delta_pct": (((float(a_rss) - float(b_rss)) / float(b_rss)) * 100.0) if (a_rss is not None and b_rss is not None) else None,
+                "rss_delta_mib": (float(a_rss) - float(b_rss))
+                if (a_rss is not None and b_rss is not None)
+                else None,
+                "rss_delta_pct": (
+                    ((float(a_rss) - float(b_rss)) / float(b_rss)) * 100.0
+                )
+                if (a_rss is not None and b_rss is not None)
+                else None,
             }
             rows[key] = row
         baseline_delta = {
@@ -366,7 +453,11 @@ def main() -> int:
     for key, _, _, _, _, _, _ in targets:
         t = timings[key]
         med = float(t["median_ms"])
-        rss = f"{float(t['peak_rss_mib']):.1f}" if t.get("peak_rss_mib") is not None else "-"
+        rss = (
+            f"{float(t['peak_rss_mib']):.1f}"
+            if t.get("peak_rss_mib") is not None
+            else "-"
+        )
         r2 = f"{med / float(rust_o2_med):.2f}x" if rust_o2_med else "-"
         r3 = f"{med / float(rust_o3_med):.2f}x" if rust_o3_med else "-"
         rg = f"{med / float(gob_nat_med):.2f}x"
@@ -385,8 +476,16 @@ def main() -> int:
             "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
         for key, row in baseline_delta["targets"].items():
-            b_rss = f"{float(row['before_rss_mib']):.1f}" if row["before_rss_mib"] is not None else "-"
-            a_rss = f"{float(row['after_rss_mib']):.1f}" if row["after_rss_mib"] is not None else "-"
+            b_rss = (
+                f"{float(row['before_rss_mib']):.1f}"
+                if row["before_rss_mib"] is not None
+                else "-"
+            )
+            a_rss = (
+                f"{float(row['after_rss_mib']):.1f}"
+                if row["after_rss_mib"] is not None
+                else "-"
+            )
             rd = (
                 f"{float(row['rss_delta_mib']):+.1f} MiB ({float(row['rss_delta_pct']):+.1f}%)"
                 if row["rss_delta_mib"] is not None

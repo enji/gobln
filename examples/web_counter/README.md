@@ -35,9 +35,9 @@ Request body is a MessagePack argument array (`[41]` = `0x91 0x29`) with `Conten
 
 ```sh
 printf '\x91\x29' | curl -sS -X POST \
-  -H 'Content-Type: application/msgpack' \
-  --data-binary @- \
-  http://127.0.0.1:8080/_rpc/counter/increment | od -tx1 -An
+	-H 'Content-Type: application/msgpack' \
+	--data-binary @- \
+	http://127.0.0.1:8080/_rpc/counter/increment | od -tx1 -An
 ```
 
 ## Client Architecture (Pure TEA)

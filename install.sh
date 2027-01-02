@@ -6,7 +6,7 @@ LIB_DIR="${GOBLN_LIB_DIR:-$PREFIX/lib/gobln}"
 USE_CARGO_INSTALL=1
 
 usage() {
-  cat <<EOF
+	cat <<EOF
 Usage: ./install.sh [options]
 
 Options:
@@ -18,32 +18,38 @@ EOF
 }
 
 while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --local|--no-cargo-install)
-      USE_CARGO_INSTALL=0
-      shift
-      ;;
-    --prefix)
-      [ "$#" -ge 2 ] || { echo "error: $1 requires an argument" >&2; exit 1; }
-      PREFIX="$2"
-      LIB_DIR="$PREFIX/lib/gobln"
-      shift 2
-      ;;
-    --lib-dir)
-      [ "$#" -ge 2 ] || { echo "error: $1 requires an argument" >&2; exit 1; }
-      LIB_DIR="$2"
-      shift 2
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    *)
-      echo "error: unknown option: $1" >&2
-      usage >&2
-      exit 1
-      ;;
-  esac
+	case "$1" in
+	--local | --no-cargo-install)
+		USE_CARGO_INSTALL=0
+		shift
+		;;
+	--prefix)
+		[ "$#" -ge 2 ] || {
+			echo "error: $1 requires an argument" >&2
+			exit 1
+		}
+		PREFIX="$2"
+		LIB_DIR="$PREFIX/lib/gobln"
+		shift 2
+		;;
+	--lib-dir)
+		[ "$#" -ge 2 ] || {
+			echo "error: $1 requires an argument" >&2
+			exit 1
+		}
+		LIB_DIR="$2"
+		shift 2
+		;;
+	-h | --help)
+		usage
+		exit 0
+		;;
+	*)
+		echo "error: unknown option: $1" >&2
+		usage >&2
+		exit 1
+		;;
+	esac
 done
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -57,20 +63,20 @@ cargo build --release -p gobln-rt-sqlite
 cargo build --release -p gobln-rt-postgres
 
 if [ "$USE_CARGO_INSTALL" -eq 1 ]; then
-  echo "==> Installing static libraries to $LIB_DIR..."
-  mkdir -p "$LIB_DIR"
-  for lib in libgobln_runtime.a libgobln_rt_bigint.a libgobln_rt_regex.a libgobln_rt_sqlite.a libgobln_rt_postgres.a; do
-    if [ -f "target/release/$lib" ]; then
-      install -m 0644 "target/release/$lib" "$LIB_DIR/$lib"
-    else
-      echo "warning: target/release/$lib not found, skipping" >&2
-    fi
-  done
+	echo "==> Installing static libraries to $LIB_DIR..."
+	mkdir -p "$LIB_DIR"
+	for lib in libgobln_runtime.a libgobln_rt_bigint.a libgobln_rt_regex.a libgobln_rt_sqlite.a libgobln_rt_postgres.a; do
+		if [ -f "target/release/$lib" ]; then
+			install -m 0644 "target/release/$lib" "$LIB_DIR/$lib"
+		else
+			echo "warning: target/release/$lib not found, skipping" >&2
+		fi
+	done
 
-  echo "==> Installing gob CLI with cargo install..."
-  cargo install --path crates/gobln-cli --force
+	echo "==> Installing gob CLI with cargo install..."
+	cargo install --path crates/gobln-cli --force
 
-  cat <<EOF
+	cat <<EOF
 
 Done!
 - Binary:    ~/.cargo/bin/gob (or \$CARGO_HOME/bin/gob)
@@ -84,10 +90,10 @@ If 'gob' does not auto-detect $LIB_DIR, export:
   export GOBLN_RT_POSTGRES_LIB="$LIB_DIR/libgobln_rt_postgres.a"
 EOF
 else
-  echo "==> Building gob CLI inside repository (target/release/gob)..."
-  cargo build --release -p gobln-cli --bin gob
+	echo "==> Building gob CLI inside repository (target/release/gob)..."
+	cargo build --release -p gobln-cli --bin gob
 
-  cat <<EOF
+	cat <<EOF
 
 Done (repo-local only; nothing written outside this repository)!
 - Binary:    $SCRIPT_DIR/target/release/gob

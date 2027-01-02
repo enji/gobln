@@ -1,8 +1,8 @@
 # `combined_soa`: Provable `align 32` & Distinct-Column `!alias.scope` / `!noalias` (`O3 + native`)
 
-Date: 2027-01-03  
-Build flags: `--target native --opt-level O3 --target-cpu native`  
-Toolchain: `./target/release/gob` + `target/release/libgobln_runtime.a`  
+Date: 2027-01-03\
+Build flags: `--target native --opt-level O3 --target-cpu native`\
+Toolchain: `./target/release/gob` + `target/release/libgobln_runtime.a`\
 Runner: `hyperfine --shell=none --warmup 2 --runs 5` (embedded PMU counters)
 
 ## 1. Diff Summary
@@ -27,9 +27,9 @@ Runner: `hyperfine --shell=none --warmup 2 --runs 5` (embedded PMU counters)
 
 ## 3. Output Parity
 
-| Variant | Output | Match |
-| :--- | :--- | :---: |
-| `bench/combined_soa/gob-full.gob` | `0.5 4.99237060546875 9.996085166931152 8466306.0` | exact |
+| Variant                                                    | Output                                             | Match |
+| :--------------------------------------------------------- | :------------------------------------------------- | :---: |
+| `bench/combined_soa/gob-full.gob`                          | `0.5 4.99237060546875 9.996085166931152 8466306.0` | exact |
 | `bench/combined_soa/gob-simd.gob` (`align 32` + `noalias`) | `0.5 4.99237060546875 9.996085166931152 8466306.0` | exact |
 
 ## 4. LLVM IR & Assembly Excerpt (`/tmp/combined_soa_simd_align_noalias/gob_simd.ll`)
@@ -37,14 +37,15 @@ Runner: `hyperfine --shell=none --warmup 2 --runs 5` (embedded PMU counters)
 Both `checksum_simd` (`t65.i.i`) and `step_bodies_simd` (`t447.i`) emit `align 32` + `!alias.scope` / `!noalias`, lowering `vmovups` → **`vmovaps`** on `znver3`:
 
 ```llvm
-  %t451.i = load <8 x float>, ptr %t450.i, align 32, !alias.scope !7, !noalias !10
-  %t455.i = load <8 x float>, ptr %t454.i, align 32, !alias.scope !13, !noalias !14
-  %t459.i = load <8 x float>, ptr %t458.i, align 32, !alias.scope !15, !noalias !16
-  ...
-  store <8 x float> %t495.i, ptr %t458.i, align 32, !alias.scope !15, !noalias !16
+%t451.i = load <8 x float>, ptr %t450.i, align 32, !alias.scope !7, !noalias !10
+%t455.i = load <8 x float>, ptr %t454.i, align 32, !alias.scope !13, !noalias !14
+%t459.i = load <8 x float>, ptr %t458.i, align 32, !alias.scope !15, !noalias !16
+...
+store <8 x float> %t495.i, ptr %t458.i, align 32, !alias.scope !15, !noalias !16
 ```
 
 Metadata nodes (excluding each column's own scope from its `!noalias` list):
+
 ```llvm
 !7  = !{!8}
 !8  = distinct !{!8, !9, !"col_0"}
@@ -60,11 +61,11 @@ Metadata nodes (excluding each column's own scope from its `!noalias` list):
 
 ## 5. Three-Way Benchmark Comparison (`O3 + native`, 2 warmups, 5 runs)
 
-| Variant | Median (ms) | Mean (ms) | Min (ms) | ±σ (ms) | vs. `gob-full` | vs. prior `f32x8` | Instructions (med) | Cycles (med) | Cache Misses | Branch Misses |
-| :--- | ---: | ---: | ---: | ---: | :--- | :--- | ---: | ---: | ---: | ---: |
-| `gob-full.gob` (current) | 96.15 | 95.33 | 92.67 | 2.28 | baseline | — | 1,122,021,342 | 403,596,850 | 1,583,132 | 10,274 |
-| `gob-simd.gob` (prior `f32x8`, `align 4`) | 89.37 | 88.95 | 87.28 | 1.36 | -6.78 ms (-7.1%) | baseline | 921,917,940 | 372,186,397 | 1,547,623 | 10,265 |
-| `gob-simd.gob` (`f32x8` + `align 32` + `noalias`) | **87.88** | **88.94** | **86.95** | **2.16** | **-8.27 ms (-8.6%, 1.09× faster)** | **-1.49 ms (-1.7%, mean tied)** | **921,918,231** | **375,860,654** | **1,575,481** | **10,199** |
+| Variant                                           | Median (ms) | Mean (ms) |  Min (ms) |  ±σ (ms) | vs. `gob-full`                     | vs. prior `f32x8`               | Instructions (med) |    Cycles (med) |  Cache Misses | Branch Misses |
+| :------------------------------------------------ | ----------: | --------: | --------: | -------: | :--------------------------------- | :------------------------------ | -----------------: | --------------: | ------------: | ------------: |
+| `gob-full.gob` (current)                          |       96.15 |     95.33 |     92.67 |     2.28 | baseline                           | —                               |      1,122,021,342 |     403,596,850 |     1,583,132 |        10,274 |
+| `gob-simd.gob` (prior `f32x8`, `align 4`)         |       89.37 |     88.95 |     87.28 |     1.36 | -6.78 ms (-7.1%)                   | baseline                        |        921,917,940 |     372,186,397 |     1,547,623 |        10,265 |
+| `gob-simd.gob` (`f32x8` + `align 32` + `noalias`) |   **87.88** | **88.94** | **86.95** | **2.16** | **-8.27 ms (-8.6%, 1.09× faster)** | **-1.49 ms (-1.7%, mean tied)** |    **921,918,231** | **375,860,654** | **1,575,481** |    **10,199** |
 
 ## 6. Key Takeaway
 

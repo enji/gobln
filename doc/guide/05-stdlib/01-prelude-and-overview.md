@@ -31,12 +31,12 @@ Prelude groups:
 `gob query` is the fastest way to look up signatures and notes:
 
 ```sh
-gob query Shell::open              # one symbol
-gob query Fs::append IoError       # several symbols
-gob query --full String            # notes, examples, file:line:col
-gob query --search "sort stable"   # weighted keyword search
-gob query --list                   # 7-column TSV of all 498 rows
-gob query --list --json            # JSON array
+gob query Shell::open            # one symbol
+gob query Fs::append IoError     # several symbols
+gob query --full String          # notes, examples, file:line:col
+gob query --search "sort stable" # weighted keyword search
+gob query --list                 # 7-column TSV of all 498 rows
+gob query --list --json          # JSON array
 ```
 
 `gob query --list` currently reports **498 rows**: 243 `builtin` rows and 255 `stdlib` rows. By kind they are 419 `fn`, 39 `effect_op`, 22 `type`, 8 `effect`, 7 `enum`, and 3 `const`. Effect operations appear as `effect_op` entries (for example `Shell::open`, `Fs::metadata`, `Console::println`).

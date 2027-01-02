@@ -9,9 +9,9 @@ From the repository root:
 
 ```sh
 gob build --target wasi --reactor \
-  --export sum_squares,format_greeting,log_event,check_code \
-  -o examples/web-wasm/demo.wasm \
-  examples/web-wasm/demo.gob
+	--export sum_squares,format_greeting,log_event,check_code \
+	-o examples/web-wasm/demo.wasm \
+	examples/web-wasm/demo.gob
 ```
 
 `demo.wasm` imports only `wasi_snapshot_preview1::{proc_exit, fd_write}` (zero

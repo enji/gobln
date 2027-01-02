@@ -1,8 +1,8 @@
 # `combined_soa`: `hoist_soa_simd_out_of_loops` Re-benchmark (`O3 + native`)
 
-Date: 2027-01-03  
-Build flags: `--target native --opt-level O3 --target-cpu native`  
-Toolchain: `./target/release/gob` + `target/release/libgobln_runtime.a`  
+Date: 2027-01-03\
+Build flags: `--target native --opt-level O3 --target-cpu native`\
+Toolchain: `./target/release/gob` + `target/release/libgobln_runtime.a`\
 Runner: `hyperfine --shell=none --warmup 2 --runs 5` (embedded PMU counters)
 
 ## 1. Change Summary (`crates/gobln-ir/src/opt.rs`)
@@ -16,9 +16,9 @@ Added `hoist_soa_simd_out_of_loops(module)` (called at the end of `optimize_pre_
 
 ## 2. Output Parity
 
-| Variant | Output | Match |
-| :--- | :--- | :---: |
-| `bench/combined_soa/gob-full.gob` | `0.5 4.99237060546875 9.996085166931152 8466306.0` | exact |
+| Variant                                     | Output                                             | Match |
+| :------------------------------------------ | :------------------------------------------------- | :---: |
+| `bench/combined_soa/gob-full.gob`           | `0.5 4.99237060546875 9.996085166931152 8466306.0` | exact |
 | `bench/combined_soa/gob-simd.gob` (hoisted) | `0.5 4.99237060546875 9.996085166931152 8466306.0` | exact |
 
 ## 3. LLVM IR Verification (`O3 + native`)
@@ -59,11 +59,11 @@ All `gob_soa_ensure_unique`, `gob_soa_len`, and `gob_soa_col_ptr` calls moved co
 
 ## 4. Three-Way Benchmark Comparison (`O3 + native`, 2 warmups, 5 runs)
 
-| Variant | Median (ms) | Mean (ms) | Min (ms) | ±σ (ms) | vs. `gob-full` | vs. prior `gt`+`select` | Instructions (med) | Cycles (med) | Cache Misses | Branch Misses |
-| :--- | ---: | ---: | ---: | ---: | :--- | :--- | ---: | ---: | ---: | ---: |
-| `gob-full.gob` (current) | 93.26 | 94.37 | 92.54 | 1.96 | baseline | — | 1,122,021,035 | 396,439,957 | 1,577,694 | 10,189 |
-| `gob-simd.gob` (prior `gt`+`select`) | 885.79 | 885.50 | 881.07 | 3.13 | +792.53 ms (9.5× slower) | baseline | 12,422,381,943 | 3,864,313,958 | 1,585,659 | 11,735 |
-| `gob-simd.gob` (hoisted) | **179.94** | **181.55** | **179.33** | **2.64** | **+86.68 ms (1.93× slower)** | **-705.85 ms (-79.7%, 4.92× faster)** | **3,522,081,254** | **777,686,988** | **1,568,528** | **10,265** |
+| Variant                              | Median (ms) |  Mean (ms) |   Min (ms) |  ±σ (ms) | vs. `gob-full`               | vs. prior `gt`+`select`               | Instructions (med) |    Cycles (med) |  Cache Misses | Branch Misses |
+| :----------------------------------- | ----------: | ---------: | ---------: | -------: | :--------------------------- | :------------------------------------ | -----------------: | --------------: | ------------: | ------------: |
+| `gob-full.gob` (current)             |       93.26 |      94.37 |      92.54 |     1.96 | baseline                     | —                                     |      1,122,021,035 |     396,439,957 |     1,577,694 |        10,189 |
+| `gob-simd.gob` (prior `gt`+`select`) |      885.79 |     885.50 |     881.07 |     3.13 | +792.53 ms (9.5× slower)     | baseline                              |     12,422,381,943 |   3,864,313,958 |     1,585,659 |        11,735 |
+| `gob-simd.gob` (hoisted)             |  **179.94** | **181.55** | **179.33** | **2.64** | **+86.68 ms (1.93× slower)** | **-705.85 ms (-79.7%, 4.92× faster)** |  **3,522,081,254** | **777,686,988** | **1,568,528** |    **10,265** |
 
 ## 5. Remaining Gap Takeaway (`179.94 ms` vs. `93.26 ms`, `1.93×`)
 

@@ -6,18 +6,18 @@
 
 ## Comparison Table (`bench/combined_soa/gob-full.gob`, `O3 + native`)
 
-| Variant | Median [ms] | Min [ms] | ±σ [ms] | Delta vs Prior |
-| :--- | ---: | ---: | ---: | :--- |
-| Prior `O3 + post-SLP` (`nbody_post_o3_slp_20270103.md`) | 96.06 | 91.97 | 2.71 | — |
-| **New `O3 + post-SLP` + `SoaVec` attrs + `VecBuf` `align 16`** | **94.31** | **93.28** | **1.91** | **`-1.75 ms` (`-1.82%`)** |
+| Variant                                                        | Median [ms] |  Min [ms] |  ±σ [ms] | Delta vs Prior            |
+| :------------------------------------------------------------- | ----------: | --------: | -------: | :------------------------ |
+| Prior `O3 + post-SLP` (`nbody_post_o3_slp_20270103.md`)        |       96.06 |     91.97 |     2.71 | —                         |
+| **New `O3 + post-SLP` + `SoaVec` attrs + `VecBuf` `align 16`** |   **94.31** | **93.28** | **1.91** | **`-1.75 ms` (`-1.82%`)** |
 
 ## Perf Counters (`gob_full_bin`, Median)
 
-| Metric | Value |
-| :--- | ---: |
-| Instructions | 1,122,021,032 |
-| CPU Cycles | 397,100,302 |
-| Branch Misses | 10,284 |
+| Metric        |         Value |
+| :------------ | ------------: |
+| Instructions  | 1,122,021,032 |
+| CPU Cycles    |   397,100,302 |
+| Branch Misses |        10,284 |
 
 ## Key IR Observations (`gob_full.ll`)
 

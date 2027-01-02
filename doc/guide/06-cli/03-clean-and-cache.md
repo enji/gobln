@@ -13,8 +13,8 @@ Switching targets adds or overwrites a file rather than creating a new directory
 ## `gob clean [--dry-run]`
 
 ```sh
-gob clean --dry-run      # prints: would remove `<canonical target path>`
-gob clean                # prints: removed `<canonical target path>`
+gob clean --dry-run # prints: would remove `<canonical target path>`
+gob clean           # prints: removed `<canonical target path>`
 ```
 
 `gob clean` removes only the resolved project's `target/` directory (the project is located through `gob.toml`). Before deleting, it checks:

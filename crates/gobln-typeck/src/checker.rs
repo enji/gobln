@@ -5893,7 +5893,9 @@ impl<'a> TypeChecker<'a> {
         return true;
       }
       "error" | "std::error" if matches!(func_part, "new" | "other") => return true,
-      "f32x4" | "f32x8" | "f64x2" if matches!(func_part, "splat" | "new" | "select") => return true,
+      "f32x4" | "f32x8" | "f64x2" if matches!(func_part, "splat" | "new" | "select") => {
+        return true;
+      }
       "float" | "std::float"
         if matches!(
           func_part,

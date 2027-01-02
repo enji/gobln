@@ -7,13 +7,13 @@
 
 ## Results (`N = 13`)
 
-| Variant | Source / Style | Runs (ms) | Min | Median | Max | vs Rust O2 | vs Rust O3 | vs OCaml mut | Peak RSS (KB) | Artifact | Stdout |
-| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
-| **Gobln Native (O2)** | `bench/gob/nqueen.gob`, immutable `Vec` + Perceus FBIP | `33.61, 33.60, 33.62, 33.52, 33.55` | 33.52 | **33.60** | 33.62 | 1.13x | 1.12x | 1.11x | 13,796 | `5,864,976 B` | OK |
-| **Gobln `.cwasm`** | `bench/gob/nqueen.gob`, immutable `Vec` + Perceus FBIP | `39.66, 40.01, 39.07, 38.37, 39.50` | 38.37 | **39.50** | 40.01 | 1.33x | 1.32x | 1.31x | 15,280 | `97,408 B` (`.wasm`: `26,266 B`) | OK |
-| **Rust (O2)** | `bench/rust/src/bin/nqueen.rs`, safe mutable | `29.80, 29.31, 29.81, 30.46, 29.60` | 29.31 | **29.80** | 30.46 | 1.00x | 0.99x | 0.99x | 13,796 | `4,609,952 B` | OK |
-| **Rust (O3) _(ref)_** | `bench/rust/src/bin/nqueen.rs`, safe mutable (ref) | `30.03, 29.45, 29.62, 31.74, 29.95` | 29.45 | **29.95** | 31.74 | 1.01x | 1.00x | 0.99x | 13,796 | `4,609,952 B` | OK |
-| **OCaml `mut`** | `bench/ocaml/nqueen_mut.ml`, idiomatic mutable | `31.38, 30.41, 29.90, 30.14, 29.68` | 29.68 | **30.14** | 31.38 | 1.01x | 1.01x | 1.00x | 13,780 | `1,217,384 B` | OK |
+| Variant               | Source / Style                                         | Runs (ms)                           |   Min |    Median |   Max | vs Rust O2 | vs Rust O3 | vs OCaml mut | Peak RSS (KB) |                         Artifact | Stdout |
+| :-------------------- | :----------------------------------------------------- | :---------------------------------- | ----: | --------: | ----: | ---------: | ---------: | -----------: | ------------: | -------------------------------: | :----: |
+| **Gobln Native (O2)** | `bench/gob/nqueen.gob`, immutable `Vec` + Perceus FBIP | `33.61, 33.60, 33.62, 33.52, 33.55` | 33.52 | **33.60** | 33.62 |      1.13x |      1.12x |        1.11x |        13,796 |                    `5,864,976 B` |   OK   |
+| **Gobln `.cwasm`**    | `bench/gob/nqueen.gob`, immutable `Vec` + Perceus FBIP | `39.66, 40.01, 39.07, 38.37, 39.50` | 38.37 | **39.50** | 40.01 |      1.33x |      1.32x |        1.31x |        15,280 | `97,408 B` (`.wasm`: `26,266 B`) |   OK   |
+| **Rust (O2)**         | `bench/rust/src/bin/nqueen.rs`, safe mutable           | `29.80, 29.31, 29.81, 30.46, 29.60` | 29.31 | **29.80** | 30.46 |      1.00x |      0.99x |        0.99x |        13,796 |                    `4,609,952 B` |   OK   |
+| **Rust (O3) _(ref)_** | `bench/rust/src/bin/nqueen.rs`, safe mutable (ref)     | `30.03, 29.45, 29.62, 31.74, 29.95` | 29.45 | **29.95** | 31.74 |      1.01x |      1.00x |        0.99x |        13,796 |                    `4,609,952 B` |   OK   |
+| **OCaml `mut`**       | `bench/ocaml/nqueen_mut.ml`, idiomatic mutable         | `31.38, 30.41, 29.90, 30.14, 29.68` | 29.68 | **30.14** | 31.38 |      1.01x |      1.01x |        1.00x |        13,780 |                    `1,217,384 B` |   OK   |
 
 ## Methodology Notes
 

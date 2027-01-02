@@ -131,19 +131,27 @@ def cpu_model() -> str:
     return platform.processor() or "unknown"
 
 
-def run_checked(cmd: list[str], *, env: dict[str, str] | None = None, capture: bool = False) -> subprocess.CompletedProcess[str]:
+def run_checked(
+    cmd: list[str], *, env: dict[str, str] | None = None, capture: bool = False
+) -> subprocess.CompletedProcess[str]:
     merged = os.environ.copy()
     if env:
         merged.update(env)
-    return subprocess.run(cmd, cwd=ROOT, env=merged, text=True, capture_output=capture, check=True)
+    return subprocess.run(
+        cmd, cwd=ROOT, env=merged, text=True, capture_output=capture, check=True
+    )
 
 
 def run_timed(cmd: list[str]) -> tuple[float, str, bytes]:
     t0 = time.perf_counter()
-    proc = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+    proc = subprocess.run(
+        cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True
+    )
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     if proc.stderr:
-        raise RuntimeError(f"unexpected stderr from {cmd}: {proc.stderr.decode('utf-8', 'replace')}")
+        raise RuntimeError(
+            f"unexpected stderr from {cmd}: {proc.stderr.decode('utf-8', 'replace')}"
+        )
     return elapsed_ms, proc.stdout.decode("utf-8"), proc.stdout
 
 
@@ -217,7 +225,15 @@ def build_variants(
         gob_wasm = bdir / f"{spec.name}_gob.wasm"
         gob_cwasm = bdir / f"{spec.name}_gob.cwasm"
         run_checked(
-            [str(gob_bin), "build", "--target", "wasi", str(gob_src), "-o", str(gob_wasm)],
+            [
+                str(gob_bin),
+                "build",
+                "--target",
+                "wasi",
+                str(gob_src),
+                "-o",
+                str(gob_wasm),
+            ],
             env=gob_env,
         )
         run_checked(["wasmtime", "compile", str(gob_wasm), "-o", str(gob_cwasm)])
@@ -240,8 +256,28 @@ def build_variants(
     if shutil.which("rustc"):
         rust_o2 = bdir / f"{spec.name}_rust_o2"
         rust_o3 = bdir / f"{spec.name}_rust_o3"
-        run_checked(["rustc", "--edition=2024", "-C", "opt-level=2", str(rust_src), "-o", str(rust_o2)])
-        run_checked(["rustc", "--edition=2024", "-C", "opt-level=3", str(rust_src), "-o", str(rust_o3)])
+        run_checked(
+            [
+                "rustc",
+                "--edition=2024",
+                "-C",
+                "opt-level=2",
+                str(rust_src),
+                "-o",
+                str(rust_o2),
+            ]
+        )
+        run_checked(
+            [
+                "rustc",
+                "--edition=2024",
+                "-C",
+                "opt-level=3",
+                str(rust_src),
+                "-o",
+                str(rust_o3),
+            ]
+        )
         variants.append(
             Variant(
                 key="rust_o2",
@@ -301,7 +337,9 @@ def run_benchmark(
 
     variants, skipped = build_variants(spec, build_dir, gob_bin, gob_env)
 
-    print(f"==> [{spec.name}] Verifying byte-identical stdout across {len(variants)} variants...")
+    print(
+        f"==> [{spec.name}] Verifying byte-identical stdout across {len(variants)} variants..."
+    )
     ref_bytes: bytes | None = None
     ref_text = ""
     ref_label = ""
@@ -320,7 +358,9 @@ def run_benchmark(
     assert ref_bytes is not None
     print(f"    verified stdout: {ref_bytes!r}")
 
-    print(f"==> [{spec.name}] Warmup ({warmup}) + {rounds} interleaved rotated rounds...")
+    print(
+        f"==> [{spec.name}] Warmup ({warmup}) + {rounds} interleaved rotated rounds..."
+    )
     for v in variants:
         for _ in range(warmup):
             run_timed(v.cmd)
@@ -331,7 +371,9 @@ def run_benchmark(
         for v in order:
             ms, _, out_bytes = run_timed(v.cmd)
             if out_bytes != ref_bytes:
-                raise AssertionError(f"[{spec.name}] round {r} stdout mismatch on {v.label}: {out_bytes!r}")
+                raise AssertionError(
+                    f"[{spec.name}] round {r} stdout mismatch on {v.label}: {out_bytes!r}"
+                )
             runs_ms[v.key].append(round(ms, 2))
             print(f"    r{r + 1} {v.key:<15} {ms:8.2f} ms")
 
@@ -474,20 +516,78 @@ def run_combined_soa(
 
     variants: list[Variant] = []
     for key, label, fname, style in [
-        ("gob_full", "Gobln `full`", "gob-full.gob", "4-col fusion + `fma` + `select` + `rsqrt_approx` + `sum_reassoc`"),
-        ("gob_strict_sqrt", "Gobln `strict-sqrt`", "gob-strict-sqrt.gob", "4-col fusion + `1/sqrt` + `sum_reassoc`"),
-        ("gob_strict_all", "Gobln `strict-all`", "gob-strict-all.gob", "4-col fusion + `1/sqrt` + strict `.sum()`"),
+        (
+            "gob_full",
+            "Gobln `full`",
+            "gob-full.gob",
+            "4-col fusion + `fma` + `select` + `rsqrt_approx` + `sum_reassoc`",
+        ),
+        (
+            "gob_strict_sqrt",
+            "Gobln `strict-sqrt`",
+            "gob-strict-sqrt.gob",
+            "4-col fusion + `1/sqrt` + `sum_reassoc`",
+        ),
+        (
+            "gob_strict_all",
+            "Gobln `strict-all`",
+            "gob-strict-all.gob",
+            "4-col fusion + `1/sqrt` + strict `.sum()`",
+        ),
     ]:
         out_bin = bdir / key
         run_checked(
-            [str(gob_bin), "build", "--target", "native", "--opt-level", "O3", "--target-cpu", "native", str(cdir / fname), "-o", str(out_bin)],
+            [
+                str(gob_bin),
+                "build",
+                "--target",
+                "native",
+                "--opt-level",
+                "O3",
+                "--target-cpu",
+                "native",
+                str(cdir / fname),
+                "-o",
+                str(out_bin),
+            ],
             env=gob_env,
         )
-        variants.append(Variant(key=key, label=label, source_rel=f"bench/combined_soa/{fname}", flags="gob build --target native --opt-level O3 --target-cpu native", style=style, cmd=[str(out_bin)], artifact=out_bin))
+        variants.append(
+            Variant(
+                key=key,
+                label=label,
+                source_rel=f"bench/combined_soa/{fname}",
+                flags="gob build --target native --opt-level O3 --target-cpu native",
+                style=style,
+                cmd=[str(out_bin)],
+                artifact=out_bin,
+            )
+        )
 
     rs_bin = bdir / "rust_strict"
-    run_checked(["rustc", "-C", "opt-level=3", "-C", "target-cpu=native", str(cdir / "rust-strict.rs"), "-o", str(rs_bin)])
-    variants.append(Variant(key="rust_strict", label="Rust `strict`", source_rel="bench/combined_soa/rust-strict.rs", flags="rustc -C opt-level=3 -C target-cpu=native", style="SoA `mul_add` + `1/sqrt` + `.sum()`", cmd=[str(rs_bin)], artifact=rs_bin))
+    run_checked(
+        [
+            "rustc",
+            "-C",
+            "opt-level=3",
+            "-C",
+            "target-cpu=native",
+            str(cdir / "rust-strict.rs"),
+            "-o",
+            str(rs_bin),
+        ]
+    )
+    variants.append(
+        Variant(
+            key="rust_strict",
+            label="Rust `strict`",
+            source_rel="bench/combined_soa/rust-strict.rs",
+            flags="rustc -C opt-level=3 -C target-cpu=native",
+            style="SoA `mul_add` + `1/sqrt` + `.sum()`",
+            cmd=[str(rs_bin)],
+            artifact=rs_bin,
+        )
+    )
 
     print("\n==> [combined_soa] Verifying checksums (zero NaN/inf)...")
     outputs: dict[str, str] = {}
@@ -495,11 +595,15 @@ def run_combined_soa(
         _, out_text, _ = run_timed(v.cmd)
         s = out_text.strip()
         if "NaN" in s or "nan" in s or "inf" in s.lower():
-            raise AssertionError(f"[combined_soa] non-finite output from {v.label}: {s!r}")
+            raise AssertionError(
+                f"[combined_soa] non-finite output from {v.label}: {s!r}"
+            )
         outputs[v.key] = s
         print(f"    {v.key:<16} {s}")
 
-    print(f"==> [combined_soa] Warmup ({warmup}) + {rounds} interleaved rotated rounds...")
+    print(
+        f"==> [combined_soa] Warmup ({warmup}) + {rounds} interleaved rotated rounds..."
+    )
     for v in variants:
         for _ in range(warmup):
             run_timed(v.cmd)
@@ -530,7 +634,24 @@ def run_combined_soa(
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     json_path = RESULTS_DIR / f"combined_soa_compare_{short_sha}.json"
     md_path = RESULTS_DIR / f"combined_soa_compare_{short_sha}.md"
-    json_path.write_text(json.dumps({"commit": short_sha, "date": dt.date.today().isoformat(), "workload": "combined_soa", "environment": {**env_info, "gob_release_binary": gob_bin_desc, "gob_native_runtime": rt_status}, "results": results}, indent=2) + "\n", encoding="utf-8")
+    json_path.write_text(
+        json.dumps(
+            {
+                "commit": short_sha,
+                "date": dt.date.today().isoformat(),
+                "workload": "combined_soa",
+                "environment": {
+                    **env_info,
+                    "gob_release_binary": gob_bin_desc,
+                    "gob_native_runtime": rt_status,
+                },
+                "results": results,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     md_lines = [
         f"# `combined_soa` Comparison (`{short_sha}`)",
         "",
@@ -542,7 +663,9 @@ def run_combined_soa(
     ]
     for v in variants:
         r = results[v.key]
-        md_lines.append(f"| **{v.label}** | `{v.source_rel}`, {v.style} | **{r['median_ms']:.2f}** | {r['min_ms']:.2f}..{r['max_ms']:.2f} | {r['vs_rust_strict']:.3f}x | {r['vs_gob_strict_all']:.3f}x | `{r['stdout']}` |")
+        md_lines.append(
+            f"| **{v.label}** | `{v.source_rel}`, {v.style} | **{r['median_ms']:.2f}** | {r['min_ms']:.2f}..{r['max_ms']:.2f} | {r['vs_rust_strict']:.3f}x | {r['vs_gob_strict_all']:.3f}x | `{r['stdout']}` |"
+        )
     md_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
     print(f"==> Wrote {json_path.relative_to(ROOT)} and {md_path.relative_to(ROOT)}")
     return json_path, md_path

@@ -43,7 +43,9 @@ impl fmt::Display for CodecError {
       Self::UnexpectedEof => write!(f, "unexpected end of MessagePack input"),
       Self::TrailingBytes(n) => write!(f, "unexpected {n} trailing byte(s) after value"),
       Self::InvalidUtf8 => write!(f, "invalid UTF-8 sequence in MessagePack string"),
-      Self::UnsupportedFormat(b) => write!(f, "unsupported MessagePack format byte 0x{b:02x}"),
+      Self::UnsupportedFormat(b) => {
+        write!(f, "unsupported MessagePack format byte 0x{b:02x}")
+      }
       Self::LengthOverflow => write!(f, "MessagePack length or nesting limit exceeded"),
     }
   }
