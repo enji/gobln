@@ -418,11 +418,11 @@ declare i32 @gob_bitset_contains(ptr readonly, i64)
 declare ptr @gob_bitset_mutate(ptr, i64, i32)
 declare ptr @gob_alloc_aligned32(i64)
 declare void @gob_free_aligned32(ptr, i64)
-declare ptr @gob_soa_ensure_unique(ptr)
+declare nonnull ptr @gob_soa_ensure_unique(ptr)
 declare ptr @gob_soa_new(i64, ptr)
 declare ptr @gob_soa_with_capacity(i64, ptr, i64)
-declare i64 @gob_soa_len(ptr readonly)
-declare ptr @gob_soa_col_ptr(ptr readonly, i64)
+declare i64 @gob_soa_len(ptr readonly captures(none)) memory(argmem: read)
+declare ptr @gob_soa_col_ptr(ptr readonly captures(none), i64) memory(argmem: read, inaccessiblemem: readwrite)
 declare ptr @gob_soa_push_value(ptr, ptr)
 declare ptr @gob_soa_swap_remove(ptr, i64)
 declare i64 @gob_soa_col_get(ptr readonly, i64, i64)
@@ -723,10 +723,10 @@ declare i64 @gob_hob_wake(ptr, ptr)
         (gobln_ir::FusedBufKind::SoaCol, true, _) => " noalias align 32",
         (gobln_ir::FusedBufKind::SoaCol, false, true) => " noalias readonly align 32",
         (gobln_ir::FusedBufKind::SoaCol, false, false) => " readonly align 32",
-        // `Vec[T]` data buffers are allocated via `gob_alloc` (16-byte aligned, NOT 32-byte).
-        (gobln_ir::FusedBufKind::VecBuf, true, _) => " noalias",
-        (gobln_ir::FusedBufKind::VecBuf, false, true) => " noalias readonly",
-        (gobln_ir::FusedBufKind::VecBuf, false, false) => " readonly",
+        // `Vec[T]` data buffers are allocated via `gob_alloc` / `gob_realloc_raw` (16-byte aligned, NOT 32-byte).
+        (gobln_ir::FusedBufKind::VecBuf, true, _) => " noalias align 16",
+        (gobln_ir::FusedBufKind::VecBuf, false, true) => " noalias readonly align 16",
+        (gobln_ir::FusedBufKind::VecBuf, false, false) => " readonly align 16",
       }
     } else if own == Ownership::Borrowed {
       " noalias readonly align 32"
@@ -1460,6 +1460,21 @@ declare i64 @gob_hob_wake(ptr, ptr)
     let _ = writeln!(self.out, "{join_l}:");
     let _ = writeln!(self.out, "  {res} = phi i64 [ 0, %{null_l} ], [ {lv}, %{load_l} ]");
     (res, join_l.to_string())
+  }
+
+  /// Calls `@gob_soa_ensure_unique(sp)` and informs LLVM via `@llvm.assume`
+  /// that the returned `SoaVec` preserves the exact `len` of `sp`.
+  fn emit_soa_ensure_unique_preserving_len(&mut self, sp: &str) -> (String, String) {
+    let old_len = self.tmp();
+    let _ = writeln!(self.out, "  {old_len} = call i64 @gob_soa_len(ptr {sp})");
+    let new_ptr = self.tmp();
+    let _ = writeln!(self.out, "  {new_ptr} = call ptr @gob_soa_ensure_unique(ptr {sp})");
+    let new_len = self.tmp();
+    let _ = writeln!(self.out, "  {new_len} = call i64 @gob_soa_len(ptr {new_ptr})");
+    let len_eq = self.tmp();
+    let _ = writeln!(self.out, "  {len_eq} = icmp eq i64 {new_len}, {old_len}");
+    let _ = writeln!(self.out, "  call void @llvm.assume(i1 {len_eq})");
+    (new_ptr, old_len)
   }
 
   /// Calls `@gob_vec_ensure_unique(vp, extra_cap)` and informs LLVM via `@llvm.assume`
@@ -5972,10 +5987,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
         // `gob_soa_ensure_unique` clones the columns when `rc != 1`, so `noalias` on
         // the outlined loop's column pointers is sound.
         let v0 = self.load_local(ir_fn, *vec);
-        let v = self.tmp();
-        let _ = writeln!(self.out, "  {v} = call ptr @gob_soa_ensure_unique(ptr {v0})");
-        let n = self.tmp();
-        let _ = writeln!(self.out, "  {n} = call i64 @gob_soa_len(ptr {v})");
+        let (v, n) = self.emit_soa_ensure_unique_preserving_len(&v0);
         let dp = self.tmp();
         let _ = writeln!(self.out, "  {dp} = call ptr @gob_soa_col_ptr(ptr {v}, i64 {dst_col})");
         let sp = self.tmp();
@@ -6006,13 +6018,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
         // Ensure `dst_vec` is uniquely owned before writing.
         let v0 = self.load_local(ir_fn, *dst_vec);
         let (v_dst, mut trip) = match dst_kind {
-          gobln_ir::FusedBufKind::SoaCol => {
-            let vp = self.tmp();
-            let _ = writeln!(self.out, "  {vp} = call ptr @gob_soa_ensure_unique(ptr {v0})");
-            let n = self.tmp();
-            let _ = writeln!(self.out, "  {n} = call i64 @gob_soa_len(ptr {vp})");
-            (vp, n)
-          }
+          gobln_ir::FusedBufKind::SoaCol => self.emit_soa_ensure_unique_preserving_len(&v0),
           gobln_ir::FusedBufKind::VecBuf => {
             let (vp, len, _) = self.emit_vec_ensure_unique_preserving_len(&v0, "0");
             (vp, len)
@@ -9185,6 +9191,130 @@ int main(void) {
     assert!(
       opt.contains("ret i64 3"),
       "expected O3 to fold caller vec.len() to 3 across read_first:\n{opt}"
+    );
+  }
+
+  #[test]
+  fn soa_attrs_len_assume_and_vecbuf_align16_under_o3() {
+    use gobln_ir::{FusedBufKind, SoaColArg};
+    let l = |i| LocalId(i);
+    let mut ir = make_module(
+      vec![IrType::SoaVecPtr, IrType::SoaVecPtr, IrType::I64],
+      vec![(l(0), IrType::SoaVecPtr)],
+      vec![
+        IrInst::SoaMapCol {
+          dst: l(1),
+          vec: l(0),
+          dst_col: 0,
+          src_col: 0,
+          func: FuncId(1),
+          capture_args: vec![],
+        },
+        IrInst::SoaLen { dst: l(2), vec: l(1) },
+      ],
+      l(2),
+    );
+    ir.functions.push(IrFunction {
+      id: FuncId(1),
+      name: "__gob_soa_mapcol_1".to_string(),
+      params: vec![
+        (l(0), IrType::I64, Ownership::Owned),
+        (l(1), IrType::SoaColPtr, Ownership::Owned),
+        (l(2), IrType::SoaColPtr, Ownership::Borrowed),
+      ],
+      ret_type: IrType::Unit,
+      locals: vec![IrType::I64, IrType::SoaColPtr, IrType::SoaColPtr],
+      blocks: vec![BasicBlock {
+        id: BlockId(0),
+        inst_locs: vec![],
+        insts: vec![],
+        term: Terminator::Return { value: None },
+      }],
+      effects: Default::default(),
+    });
+    // Also exercise `SoaFusedMapCol` with a `VecBuf` param to verify `align 16`.
+    ir.functions.push(IrFunction {
+      id: FuncId(2),
+      name: "__gob_soa_fused_2".to_string(),
+      params: vec![
+        (l(0), IrType::I64, Ownership::Owned),
+        (l(1), IrType::SoaColPtr, Ownership::Owned),
+        (l(2), IrType::SoaColPtr, Ownership::Borrowed),
+      ],
+      ret_type: IrType::Unit,
+      locals: vec![IrType::I64, IrType::SoaColPtr, IrType::SoaColPtr],
+      blocks: vec![BasicBlock {
+        id: BlockId(0),
+        inst_locs: vec![],
+        insts: vec![],
+        term: Terminator::Return { value: None },
+      }],
+      effects: Default::default(),
+    });
+    ir.functions.push(IrFunction {
+      id: FuncId(3),
+      name: "vecbuf_caller".to_string(),
+      params: vec![(l(0), IrType::VecPtr, Ownership::Owned)],
+      ret_type: IrType::VecPtr,
+      locals: vec![IrType::VecPtr, IrType::VecPtr],
+      blocks: vec![BasicBlock {
+        id: BlockId(0),
+        inst_locs: vec![None],
+        insts: vec![IrInst::SoaFusedMapCol {
+          dst: l(1),
+          dst_kind: FusedBufKind::VecBuf,
+          dst_vec: l(0),
+          dst_col: 0,
+          src_vecs: vec![],
+          src_vec_kinds: vec![],
+          cols: vec![
+            SoaColArg { kind: FusedBufKind::VecBuf, vec_slot: 0, col_idx: 0, is_writable: true, noalias: true },
+            SoaColArg { kind: FusedBufKind::VecBuf, vec_slot: 0, col_idx: 0, is_writable: false, noalias: true },
+          ],
+          ranges: vec![],
+          func: FuncId(2),
+          capture_args: vec![],
+        }],
+        term: Terminator::Return { value: Some(l(1)) },
+      }],
+      effects: Default::default(),
+    });
+    ir.entry_func = None;
+    ir.exports = vec![
+      ("soa_len_test".to_string(), FuncId(0)),
+      ("vecbuf_caller".to_string(), FuncId(3)),
+    ];
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+    assert!(raw_ll.contains("declare nonnull ptr @gob_soa_ensure_unique(ptr)"));
+    assert!(raw_ll.contains("declare i64 @gob_soa_len(ptr readonly captures(none)) memory(argmem: read)"));
+    assert!(raw_ll.contains(
+      "declare ptr @gob_soa_col_ptr(ptr readonly captures(none), i64) memory(argmem: read, inaccessiblemem: readwrite)"
+    ));
+    assert!(
+      raw_ll.contains("ptr noalias align 16 %p1, ptr noalias readonly align 16 %p2"),
+      "expected align 16 on VecBuf kernel params:\n{raw_ll}"
+    );
+    assert!(raw_ll.contains("call void @llvm.assume(i1"));
+    let opt = crate::optimize_llvm_ir(&raw_ll, crate::OptLevel::O3)
+      .expect("optimized IR with SoA attrs must be valid");
+    let fn_body = opt
+      .split("define i64 @__gob_fn_0_test_fn(")
+      .nth(1)
+      .and_then(|s| s.split("\n}\n").next())
+      .expect("soa test fn in optimized IR");
+    let pre_len = fn_body
+      .split("call ptr @gob_soa_ensure_unique(")
+      .next()
+      .and_then(|s| {
+        s.lines().rev().find_map(|line| {
+          let (lhs, rhs) = line.trim().split_once(" = ")?;
+          rhs.contains("call i64 @gob_soa_len(").then_some(lhs)
+        })
+      })
+      .expect("pre-call gob_soa_len in optimized IR");
+    assert!(
+      fn_body.contains(&format!("ret i64 {pre_len}")),
+      "expected O3 to return pre-call SoaVec len {pre_len} across gob_soa_ensure_unique:\n{fn_body}"
     );
   }
 }
