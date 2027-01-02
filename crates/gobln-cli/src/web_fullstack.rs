@@ -2133,6 +2133,7 @@ pub fn build_web_app(
             &rpc_ir,
             EmitMode::Executable,
             OptLevel::O2,
+            None,
             &resolved.ffi,
             project_root,
             &rpc_server_bin,
