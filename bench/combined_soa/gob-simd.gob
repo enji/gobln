@@ -6,6 +6,7 @@ fn step_bodies_simd(s: SoaVec[Body], eps: f32, dt: f32, k: f32) -> SoaVec[Body] 
   let eps_v = f32x4::splat(eps);
   let dt_v = f32x4::splat(dt);
   let k_v = f32x4::splat(k);
+  let zero_v = f32x4::splat(0.0f32);
   let s_main = (0usize..chunks).fold(s, |acc, ci| {
     let idx = ci * 4usize;
     let x = acc.col_load_f32x4(acc.x, idx);
@@ -13,13 +14,7 @@ fn step_bodies_simd(s: SoaVec[Body], eps: f32, dt: f32, k: f32) -> SoaVec[Body] 
     let vx = acc.col_load_f32x4(acc.vx, idx);
     let r2 = x.fma(x, y.fma(y, eps_v));
     let inv_r_raw = r2.rsqrt_approx();
-    // No `boolx4` / `f32x4::select` yet: preserve exact `r2 > eps` guard per lane.
-    let inv_r = f32x4::new(
-      (r2.lane(0) > eps).select(inv_r_raw.lane(0), 0.0f32),
-      (r2.lane(1) > eps).select(inv_r_raw.lane(1), 0.0f32),
-      (r2.lane(2) > eps).select(inv_r_raw.lane(2), 0.0f32),
-      (r2.lane(3) > eps).select(inv_r_raw.lane(3), 0.0f32),
-    );
+    let inv_r = f32x4::select(r2.gt(eps_v), inv_r_raw, zero_v);
     let inv_r3 = inv_r * inv_r * inv_r;
     let ax = k_v * x * inv_r3;
     let next_vx = ax.fma(dt_v, vx);
