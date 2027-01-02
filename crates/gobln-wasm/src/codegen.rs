@@ -9270,16 +9270,146 @@ impl<'a> WasmEmitter<'a> {
         }
         f.instruction(&Instruction::LocalSet(d));
       }
-      IrInst::SimdSplat { .. }
-      | IrInst::SimdNew { .. }
-      | IrInst::SimdExtract { .. }
-      | IrInst::SimdBinOp { .. }
-      | IrInst::SimdUnOp { .. }
-      | IrInst::SimdFma { .. }
-      | IrInst::SimdSum { .. } => {
-        // Phase 1 concrete SIMD (`f32x4` / `f64x2`) lowers to LLVM `<4 x float>` / `<2 x double>`.
-        // Wasm `v128` lowering is deferred to Phase 2.
+      IrInst::SimdSplat { dst, val, ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let v = get(*val).expect("simd splat val");
+        f.instruction(&Instruction::LocalGet(v));
+        if *ty == IrType::F32x4 {
+          f.instruction(&Instruction::F32x4Splat);
+        } else {
+          f.instruction(&Instruction::F64x2Splat);
+        }
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::SimdNew { dst, lanes, ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        f.instruction(&Instruction::V128Const(0));
+        for (i, &lid) in lanes.iter().enumerate() {
+          f.instruction(&Instruction::LocalGet(get(lid).expect("simd new lane")));
+          if *ty == IrType::F32x4 {
+            f.instruction(&Instruction::F32x4ReplaceLane(i as u8));
+          } else {
+            f.instruction(&Instruction::F64x2ReplaceLane(i as u8));
+          }
+        }
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::SimdExtract {
+        dst,
+        vec,
+        lane,
+        vec_ty,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let v = get(*vec).expect("simd extract vec");
+        f.instruction(&Instruction::LocalGet(v));
+        if *vec_ty == IrType::F32x4 {
+          f.instruction(&Instruction::F32x4ExtractLane(*lane as u8));
+        } else {
+          f.instruction(&Instruction::F64x2ExtractLane(*lane as u8));
+        }
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::SimdBinOp {
+        dst,
+        op,
+        lhs,
+        rhs,
+        ty,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let l = get(*lhs).expect("simd binop lhs");
+        let r = get(*rhs).expect("simd binop rhs");
+        f.instruction(&Instruction::LocalGet(l));
+        f.instruction(&Instruction::LocalGet(r));
+        let inst = match (*ty, *op) {
+          (IrType::F32x4, gobln_ir::SimdBinOpKind::Add) => Instruction::F32x4Add,
+          (IrType::F32x4, gobln_ir::SimdBinOpKind::Sub) => Instruction::F32x4Sub,
+          (IrType::F32x4, gobln_ir::SimdBinOpKind::Mul) => Instruction::F32x4Mul,
+          (IrType::F32x4, gobln_ir::SimdBinOpKind::Div) => Instruction::F32x4Div,
+          (IrType::F32x4, gobln_ir::SimdBinOpKind::Min) => Instruction::F32x4Min,
+          (IrType::F32x4, gobln_ir::SimdBinOpKind::Max) => Instruction::F32x4Max,
+          (_, gobln_ir::SimdBinOpKind::Add) => Instruction::F64x2Add,
+          (_, gobln_ir::SimdBinOpKind::Sub) => Instruction::F64x2Sub,
+          (_, gobln_ir::SimdBinOpKind::Mul) => Instruction::F64x2Mul,
+          (_, gobln_ir::SimdBinOpKind::Div) => Instruction::F64x2Div,
+          (_, gobln_ir::SimdBinOpKind::Min) => Instruction::F64x2Min,
+          (_, gobln_ir::SimdBinOpKind::Max) => Instruction::F64x2Max,
+        };
+        f.instruction(&inst);
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::SimdUnOp { dst, op, val, ty } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let v = get(*val).expect("simd unop val");
+        match (*ty, *op) {
+          (IrType::F32x4, gobln_ir::SimdUnOpKind::Sqrt) => {
+            f.instruction(&Instruction::LocalGet(v));
+            f.instruction(&Instruction::F32x4Sqrt);
+          }
+          (_, gobln_ir::SimdUnOpKind::Sqrt) => {
+            f.instruction(&Instruction::LocalGet(v));
+            f.instruction(&Instruction::F64x2Sqrt);
+          }
+          (IrType::F32x4, gobln_ir::SimdUnOpKind::RsqrtApprox) => {
+            f.instruction(&Instruction::F32Const(1.0.into()));
+            f.instruction(&Instruction::F32x4Splat);
+            f.instruction(&Instruction::LocalGet(v));
+            f.instruction(&Instruction::F32x4Sqrt);
+            f.instruction(&Instruction::F32x4Div);
+          }
+          (_, gobln_ir::SimdUnOpKind::RsqrtApprox) => {
+            f.instruction(&Instruction::F64Const(1.0.into()));
+            f.instruction(&Instruction::F64x2Splat);
+            f.instruction(&Instruction::LocalGet(v));
+            f.instruction(&Instruction::F64x2Sqrt);
+            f.instruction(&Instruction::F64x2Div);
+          }
+        }
+        f.instruction(&Instruction::LocalSet(d));
+      }
+      IrInst::SimdFma { .. } => {
+        // Core Wasm has no native single-rounding fma instruction; match scalar `IrInst::Fma`
+        // rather than silently double-rounding.
         f.instruction(&Instruction::Unreachable);
+      }
+      IrInst::SimdSum {
+        dst,
+        vec,
+        vec_ty,
+        reassoc: _,
+      } => {
+        let Some(d) = get(*dst) else {
+          return;
+        };
+        let v = get(*vec).expect("simd sum vec");
+        // Strict left-to-right horizontal reduction on Wasm (no reassociation).
+        if *vec_ty == IrType::F32x4 {
+          f.instruction(&Instruction::LocalGet(v));
+          f.instruction(&Instruction::F32x4ExtractLane(0));
+          for i in 1..4u8 {
+            f.instruction(&Instruction::LocalGet(v));
+            f.instruction(&Instruction::F32x4ExtractLane(i));
+            f.instruction(&Instruction::F32Add);
+          }
+        } else {
+          f.instruction(&Instruction::LocalGet(v));
+          f.instruction(&Instruction::F64x2ExtractLane(0));
+          f.instruction(&Instruction::LocalGet(v));
+          f.instruction(&Instruction::F64x2ExtractLane(1));
+          f.instruction(&Instruction::F64Add);
+        }
+        f.instruction(&Instruction::LocalSet(d));
       }
     }
     if !cache_handled {
@@ -11558,7 +11688,7 @@ fn ir_to_wasm_ty(ty: IrType) -> Option<ValType> {
     | IrType::HobPtr => Some(ValType::I32),
     IrType::F32 => Some(ValType::F32),
     IrType::F64 => Some(ValType::F64),
-    IrType::F32x4 | IrType::F64x2 => None,
+    IrType::F32x4 | IrType::F64x2 => Some(ValType::V128),
   }
 }
 
@@ -11688,7 +11818,8 @@ fn emit_wasm_pod_store_field(f: &mut Function, ty: IrType, offset: u32) {
       f.instruction(&Instruction::F64Store(mem_arg(offset, 3)));
     }
     IrType::F32x4 | IrType::F64x2 => {
-      f.instruction(&Instruction::Unreachable);
+      // `gobln-wasm/src/runtime.rs` allocator is 8-byte aligned; use align hint 3 (8 B).
+      f.instruction(&Instruction::V128Store(mem_arg(offset, 3)));
     }
     _ => panic!("unexpected non-POD field type in emit_wasm_pod_store_field: {ty:?}"),
   }
@@ -11719,7 +11850,8 @@ fn emit_wasm_pod_load_field(f: &mut Function, ty: IrType, offset: u32) {
       f.instruction(&Instruction::F64Load(mem_arg(offset, 3)));
     }
     IrType::F32x4 | IrType::F64x2 => {
-      f.instruction(&Instruction::Unreachable);
+      // `gobln-wasm/src/runtime.rs` allocator is 8-byte aligned; use align hint 3 (8 B).
+      f.instruction(&Instruction::V128Load(mem_arg(offset, 3)));
     }
     _ => panic!("unexpected non-POD field type in emit_wasm_pod_load_field: {ty:?}"),
   }
@@ -11873,7 +12005,8 @@ fn emit_store(f: &mut Function, ty: IrType, offset: u32) {
       f.instruction(&Instruction::F64Store(mem_arg(offset, 3)));
     }
     IrType::F32x4 | IrType::F64x2 => {
-      f.instruction(&Instruction::Unreachable);
+      // `gobln-wasm/src/runtime.rs` allocator is 8-byte aligned; use align hint 3 (8 B).
+      f.instruction(&Instruction::V128Store(mem_arg(offset, 3)));
     }
     IrType::I32
     | IrType::U16
@@ -11925,7 +12058,8 @@ fn emit_load(f: &mut Function, ty: IrType, offset: u32) {
       f.instruction(&Instruction::F64Load(mem_arg(offset, 3)));
     }
     IrType::F32x4 | IrType::F64x2 => {
-      f.instruction(&Instruction::Unreachable);
+      // `gobln-wasm/src/runtime.rs` allocator is 8-byte aligned; use align hint 3 (8 B).
+      f.instruction(&Instruction::V128Load(mem_arg(offset, 3)));
     }
     IrType::I32
     | IrType::U16

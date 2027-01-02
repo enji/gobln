@@ -34,6 +34,29 @@ fn run_native(tag: &str, src: &str) -> String {
   String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+fn run_wasi_raw(tag: &str, src: &str) -> std::process::Output {
+  let dir = fresh_temp_dir(tag);
+  let file = dir.join("main.gob");
+  std::fs::write(&file, src).expect("write src");
+  let out = Command::new(gob_bin())
+    .args(["exec", "--target", "wasi", file.to_str().unwrap()])
+    .output()
+    .expect("run gob exec --target wasi");
+  let _ = std::fs::remove_dir_all(&dir);
+  out
+}
+
+fn run_wasi(tag: &str, src: &str) -> String {
+  let out = run_wasi_raw(tag, src);
+  assert!(
+    out.status.success(),
+    "gob exec --target wasi failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+  String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
 #[test]
 fn simd_f32x4_and_f64x2_ops_args_returns_and_ieee_semantics() {
   let src = r#"
@@ -179,5 +202,116 @@ fn simd_rejects_invalid_lanes_and_scalar_mismatches() {
     let ast = parse_source("simd_err.gob", src).expect("parse ok");
     let err = check_program("simd_err.gob", src, &ast);
     assert!(err.is_err(), "expected type error for `{label}`:\n{src}");
+  }
+}
+
+#[test]
+fn simd_wasm_parity_f32x4_and_f64x2() {
+  let src = r#"
+fn add_f32x4(a: f32x4, b: f32x4) -> f32x4 { a + b }
+fn sub_f32x4(a: f32x4, b: f32x4) -> f32x4 { a - b }
+fn mul_f32x4(a: f32x4, b: f32x4) -> f32x4 { a * b }
+fn div_f32x4(a: f32x4, b: f32x4) -> f32x4 { a / b }
+fn sqrt_f32x4(v: f32x4) -> f32x4 { v.sqrt() }
+fn rsqrt_f32x4(v: f32x4) -> f32x4 { v.rsqrt_approx() }
+fn min_f32x4(a: f32x4, b: f32x4) -> f32x4 { a.min(b) }
+fn max_f32x4(a: f32x4, b: f32x4) -> f32x4 { a.max(b) }
+fn sum_f32x4_strict(v: f32x4) -> f32 { v.sum() }
+fn sum_f32x4_reassoc(v: f32x4) -> f32 { v.sum_reassoc() }
+
+fn add_f64x2(a: f64x2, b: f64x2) -> f64x2 { a + b }
+fn sub_f64x2(a: f64x2, b: f64x2) -> f64x2 { a - b }
+fn mul_f64x2(a: f64x2, b: f64x2) -> f64x2 { a * b }
+fn div_f64x2(a: f64x2, b: f64x2) -> f64x2 { a / b }
+fn sqrt_f64x2(v: f64x2) -> f64x2 { v.sqrt() }
+fn rsqrt_f64x2(v: f64x2) -> f64x2 { v.rsqrt_approx() }
+fn min_f64x2(a: f64x2, b: f64x2) -> f64x2 { a.min(b) }
+fn max_f64x2(a: f64x2, b: f64x2) -> f64x2 { a.max(b) }
+fn sum_f64x2_strict(v: f64x2) -> f64 { v.sum() }
+fn sum_f64x2_reassoc(v: f64x2) -> f64 { v.sum_reassoc() }
+
+fn main() with(Console) {
+  let a = f32x4::new(1.0f32, 4.0f32, 9.0f32, 16.0f32);
+  let b = f32x4::splat(2.0f32);
+  let c = add_f32x4(a, b);
+  let d = sub_f32x4(a, b);
+  let e = mul_f32x4(a, b);
+  let f = div_f32x4(a, b);
+  let s = sqrt_f32x4(a);
+  let r = rsqrt_f32x4(f32x4::new(4.0f32, 16.0f32, 4.0f32, 16.0f32));
+  let mn = min_f32x4(a, f32x4::new(3.0f32, 2.0f32, 10.0f32, 8.0f32));
+  let mx = max_f32x4(a, f32x4::new(3.0f32, 2.0f32, 10.0f32, 8.0f32));
+  let big_f32 = f32x4::new(1.0e8f32, 1.0f32, -1.0e8f32, 1.0f32);
+  let s32_strict = sum_f32x4_strict(big_f32);
+  let s32_re = sum_f32x4_reassoc(f32x4::new(1.0f32, 2.0f32, 3.0f32, 4.0f32));
+
+  let nan32 = 0.0f32 / 0.0f32;
+  let mn32_nan = min_f32x4(f32x4::new(nan32, -0.0f32, 1.0f32, 2.0f32), f32x4::new(1.0f32, 0.0f32, 0.0f32, 3.0f32));
+  let mx32_nan = max_f32x4(f32x4::new(1.0f32, -0.0f32, 1.0f32, 2.0f32), f32x4::new(nan32, 0.0f32, 0.0f32, 3.0f32));
+  let nan32_ok = Float::is_nan(mn32_nan.lane(0)) && Float::is_nan(mx32_nan.lane(0));
+  let nz32_ok = (1.0f32 / mn32_nan.lane(1)) < 0.0f32 && (1.0f32 / mx32_nan.lane(1)) > 0.0f32;
+
+  let da = f64x2::new(4.0f64, 16.0f64);
+  let db = f64x2::splat(2.0f64);
+  let dc = add_f64x2(da, db);
+  let dd = sub_f64x2(da, db);
+  let de = mul_f64x2(da, db);
+  let df = div_f64x2(da, db);
+  let ds = sqrt_f64x2(da);
+  let dr = rsqrt_f64x2(da);
+  let dmn = min_f64x2(da, f64x2::new(5.0f64, 7.0f64));
+  let dmx = max_f64x2(da, f64x2::new(5.0f64, 7.0f64));
+  let dsum = sum_f64x2_strict(da);
+  let dsum_re = sum_f64x2_reassoc(da);
+
+  let nan64 = 0.0f64 / 0.0f64;
+  let mn64_nan = min_f64x2(f64x2::new(nan64, -0.0f64), f64x2::new(1.0f64, 0.0f64));
+  let mx64_nan = max_f64x2(f64x2::new(1.0f64, -0.0f64), f64x2::new(nan64, 0.0f64));
+  let nan64_ok = Float::is_nan(mn64_nan.lane(0)) && Float::is_nan(mx64_nan.lane(0));
+  let nz64_ok = (1.0f64 / mn64_nan.lane(1)) < 0.0f64 && (1.0f64 / mx64_nan.lane(1)) > 0.0f64;
+
+  println("{c.lane(0)} {c.lane(3)} | {d.lane(1)} {e.lane(2)} {f.lane(3)} | {s.lane(0)} {s.lane(1)} {s.lane(2)} {s.lane(3)} | {r.lane(0)} {r.lane(1)} | {mn.lane(0)} {mn.lane(1)} {mx.lane(2)} {mx.lane(3)} | {s32_strict} {s32_re} | {nan32_ok} {nz32_ok} | {dc.lane(0)} {dc.lane(1)} {dd.lane(0)} {de.lane(1)} {df.lane(1)} | {ds.lane(0)} {ds.lane(1)} | {dr.lane(0)} {dr.lane(1)} | {dmn.lane(0)} {dmn.lane(1)} {dmx.lane(0)} {dmx.lane(1)} | {dsum} {dsum_re} | {nan64_ok} {nz64_ok}");
+}
+"#;
+  let ast = parse_source("simd_wasm.gob", src).expect("parse ok");
+  let typed = check_program("simd_wasm.gob", src, &ast).expect("typeck ok");
+  let ir = lower_program(&typed);
+  let wasm_bytes = gobln::emit_wasm(&ir);
+  wasmparser::validate(&wasm_bytes).expect("wasmparser validates SIMD module");
+
+  let native = run_native("simd_parity_native", src);
+  let wasi = run_wasi("simd_parity_wasi", src);
+  assert_eq!(native, wasi);
+  assert_eq!(
+    wasi,
+    "3.0 18.0 | 2.0 18.0 8.0 | 1.0 2.0 3.0 4.0 | 0.5 0.25 | 1.0 2.0 10.0 16.0 | 1.0 10.0 | true true | 6.0 18.0 2.0 32.0 8.0 | 2.0 4.0 | 0.5 0.25 | 4.0 7.0 5.0 16.0 | 20.0 20.0 | true true"
+  );
+}
+
+#[test]
+fn simd_fma_traps_on_wasm() {
+  for src in [
+    r#"
+fn main() with(Console) {
+  let a = f32x4::splat(2.0f32);
+  let r = a.fma(a, a);
+  println("{r.lane(0)}");
+}
+"#,
+    r#"
+fn main() with(Console) {
+  let a = f64x2::splat(2.0f64);
+  let r = a.fma(a, a);
+  println("{r.lane(0)}");
+}
+"#,
+  ] {
+    let out = run_wasi_raw("simd_fma_trap", src);
+    assert!(!out.status.success(), "expected Wasm unreachable trap for SimdFma:\n{src}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+      stderr.contains("unreachable"),
+      "expected `unreachable` trap message, got:\n{stderr}"
+    );
   }
 }
