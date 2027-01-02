@@ -745,9 +745,7 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
       f(else_val, false);
       f(dst, true);
     }
-    IrInst::RsqrtApprox { dst, val, .. }
-    | IrInst::SimdSplat { dst, val, .. }
-    | IrInst::SimdUnOp { dst, val, .. } => {
+    IrInst::RsqrtApprox { dst, val, .. } | IrInst::SimdSplat { dst, val, .. } | IrInst::SimdUnOp { dst, val, .. } => {
       f(val, false);
       f(dst, true);
     }

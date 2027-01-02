@@ -4842,8 +4842,7 @@ pub fn hoist_soa_simd_out_of_loops(module: &mut IrModule) -> bool {
         // `raw_ptr_owners` points straight to `uniq_pre` and bounds-check hoisting sees `len_pre`.
         let dom_id = next_alias_domain;
         next_alias_domain += 1;
-        let hoisted_col_alias: HashMap<LocalId, (u32, u32)> =
-          col_map.iter().map(|(&col, &cp)| (cp, (dom_id, col))).collect();
+        let hoisted_col_alias: HashMap<LocalId, (u32, u32)> = col_map.iter().map(|(&col, &cp)| (cp, (dom_id, col))).collect();
         if !repl_map.is_empty() || !hoisted_col_alias.is_empty() {
           for &bi in &loop_set {
             for inst in &mut func.blocks[bi].insts {
@@ -4875,17 +4874,8 @@ pub fn hoist_soa_simd_out_of_loops(module: &mut IrModule) -> bool {
           }
         }
         if let Some(lp) = len_pre {
-          let _ = hoist_counted_simd_bounds_checks(
-            func,
-            h,
-            pre_idx,
-            &loop_set,
-            lp,
-            &hoisted_col_alias,
-            &preds,
-            &id_to_idx,
-            &dom,
-          );
+          let _ =
+            hoist_counted_simd_bounds_checks(func, h, pre_idx, &loop_set, lp, &hoisted_col_alias, &preds, &id_to_idx, &dom);
         }
         let _ = pure_family_defs;
         any_changed = true;
@@ -4994,17 +4984,8 @@ pub fn hoist_soa_simd_out_of_loops(module: &mut IrModule) -> bool {
         }
         if len_map.len() == 1 {
           let lp = *len_map.values().next().unwrap();
-          let _ = hoist_counted_simd_bounds_checks(
-            func,
-            h,
-            pre_idx,
-            &loop_set,
-            lp,
-            &hoisted_col_alias,
-            &preds,
-            &id_to_idx,
-            &dom,
-          );
+          let _ =
+            hoist_counted_simd_bounds_checks(func, h, pre_idx, &loop_set, lp, &hoisted_col_alias, &preds, &id_to_idx, &dom);
         }
         any_changed = true;
       }

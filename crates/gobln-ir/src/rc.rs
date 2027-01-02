@@ -1256,10 +1256,7 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
     IrInst::SimdBinOp { lhs, rhs, .. } | IrInst::SimdCmp { lhs, rhs, .. } => vec![*lhs, *rhs],
     IrInst::SimdFma { a, b, c, .. } => vec![*a, *b, *c],
     IrInst::SimdSelect {
-      mask,
-      if_true,
-      if_false,
-      ..
+      mask, if_true, if_false, ..
     } => vec![*mask, *if_true, *if_false],
     IrInst::UnOp { operand, .. } => vec![*operand],
     IrInst::SoaLen { vec, .. } | IrInst::SoaColGet { vec, .. } | IrInst::SoaColPtr { vec, .. } => vec![*vec],

@@ -836,10 +836,16 @@ fn main() with(Console) {
 
   let native_out = run_native("f32x8_wasm_nat", src);
   let wasm_out = run_wasi("f32x8_wasm_wasi", src);
-  assert_eq!(wasm_out, native_out, "f32x8 native vs wasi mismatch:\nnative:\n{native_out}\nwasi:\n{wasm_out}");
+  assert_eq!(
+    wasm_out, native_out,
+    "f32x8 native vs wasi mismatch:\nnative:\n{native_out}\nwasi:\n{wasm_out}"
+  );
   let lines: Vec<&str> = native_out.lines().collect();
   assert_eq!(lines.len(), 4);
-  assert_eq!(lines[0], "3.0 6.0 27.0 66.0 62.0 128.0 32.0 1.0 8.0 0.5 0.25 1.0 60.0 3.0 64.0 1.0 36.0");
+  assert_eq!(
+    lines[0],
+    "3.0 6.0 27.0 66.0 62.0 128.0 32.0 1.0 8.0 0.5 0.25 1.0 60.0 3.0 64.0 1.0 36.0"
+  );
   assert_eq!(lines[1], "1.0 1.0 0.0 1.0 1.0 0.0 1.0 1.0 0.0 1.0 0.0 1.0 0.0");
   assert_eq!(lines[2], "0.0 0.5 0.0 0.25 0.0 0.5 0.0 0.25");
   assert_eq!(lines[3], "2500.0 10000.0 12500.0 20000.0");

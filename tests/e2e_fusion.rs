@@ -1960,14 +1960,37 @@ fn main() with(Console) {
     .filter(|l| l.starts_with("define internal fastcc void @") && l.contains("__gob_soa_fused_"))
     .collect();
   assert_eq!(fused_sigs.len(), 2, "expected exactly 2 fused kernels:\n{fused_sigs:#?}");
-  assert_eq!(fused_sigs[0].matches("ptr noalias align 32").count(), 2, "2 writable cols:\n{}", fused_sigs[0]);
-  assert_eq!(fused_sigs[0].matches("ptr noalias readonly align 32").count(), 2, "2 readonly cols:\n{}", fused_sigs[0]);
-  assert_eq!(fused_sigs[1].matches("ptr noalias align 32").count(), 4, "4 writable cols:\n{}", fused_sigs[1]);
-  assert_eq!(fused_sigs[1].matches("readonly").count(), 0, "all 4 cols read-modify-write:\n{}", fused_sigs[1]);
+  assert_eq!(
+    fused_sigs[0].matches("ptr noalias align 32").count(),
+    2,
+    "2 writable cols:\n{}",
+    fused_sigs[0]
+  );
+  assert_eq!(
+    fused_sigs[0].matches("ptr noalias readonly align 32").count(),
+    2,
+    "2 readonly cols:\n{}",
+    fused_sigs[0]
+  );
+  assert_eq!(
+    fused_sigs[1].matches("ptr noalias align 32").count(),
+    4,
+    "4 writable cols:\n{}",
+    fused_sigs[1]
+  );
+  assert_eq!(
+    fused_sigs[1].matches("readonly").count(),
+    0,
+    "all 4 cols read-modify-write:\n{}",
+    fused_sigs[1]
+  );
   for sig_name in ["__gob_soa_fused_61", "__gob_soa_fused_62"] {
     if raw_ll.contains(sig_name) {
       let body = extract_fused_fn(&raw_ll, sig_name);
-      assert!(!body.contains("gob_alloc"), "tuple must be unpacked with zero heap alloc:\n{body}");
+      assert!(
+        !body.contains("gob_alloc"),
+        "tuple must be unpacked with zero heap alloc:\n{body}"
+      );
     }
   }
 
@@ -1997,10 +2020,7 @@ fn main() with(Console) {
   println("{empty_after.len()} | {orig.a[0]} {orig.b[0]} {orig.a[1]} {orig.b[1]} | {updated.a[0]} {updated.b[0]} {updated.a[1]} {updated.b[1]}");
 }
 "#;
-  assert_eq!(
-    run_native_write_cols("empty_cow", src),
-    "0 | 1 2 3 4 | 11 22 13 24"
-  );
+  assert_eq!(run_native_write_cols("empty_cow", src), "0 | 1 2 3 4 | 11 22 13 24");
 }
 
 #[test]
@@ -2080,8 +2100,7 @@ fn main() with(Console) {
   ];
   for (name, src) in cases {
     let ast = gobln::parse_source("neg_write_cols.gob", src).expect("parse ok");
-    let errs = gobln::check_program("neg_write_cols.gob", src, &ast)
-      .expect_err(&format!("case `{name}` must fail typeck"));
+    let errs = gobln::check_program("neg_write_cols.gob", src, &ast).expect_err(&format!("case `{name}` must fail typeck"));
     assert!(!errs.is_empty(), "case `{name}` must emit at least one diagnostic");
   }
 }

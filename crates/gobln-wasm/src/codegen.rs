@@ -3744,12 +3744,8 @@ impl<'a> WasmEmitter<'a> {
     let mut extra_locals: Vec<(u32, ValType)> = Vec::new();
     let mut wide_simd_alloc_locals: Vec<u32> = Vec::new();
     let mut wide_simd_param_copies: Vec<u32> = Vec::new();
-    let param_defs: std::collections::HashSet<LocalId> = ir_fn
-      .blocks
-      .iter()
-      .flat_map(|bb| bb.insts.iter())
-      .flat_map(gobln_ir::effects::inst_defs)
-      .collect();
+    let param_defs: std::collections::HashSet<LocalId> =
+      ir_fn.blocks.iter().flat_map(|bb| bb.insts.iter()).flat_map(gobln_ir::effects::inst_defs).collect();
     for &(local_id, ty, _) in &ir_fn.params {
       if is_wide_simd_ty(ty)
         && param_defs.contains(&local_id)
@@ -3962,13 +3958,13 @@ impl<'a> WasmEmitter<'a> {
     let restore_sp_local = if can_reclaim_shadow_stack(ir_fn.ret_type)
       && fn_uses_shadow_stack(ir_fn, !hoisted_arr_defs.is_empty() || needs_wide_simd_stack)
     {
-        let idx = next_wasm_local;
-        extra_locals.push((1, ValType::I32));
-        next_wasm_local += 1;
-        Some(idx)
-      } else {
-        None
-      };
+      let idx = next_wasm_local;
+      extra_locals.push((1, ValType::I32));
+      next_wasm_local += 1;
+      Some(idx)
+    } else {
+      None
+    };
     let def_counts = compute_local_def_counts(ir_fn);
 
     let structured_plan = if multi_block { crate::cfg::plan_structured_cfg(ir_fn) } else { None };
@@ -9464,11 +9460,7 @@ impl<'a> WasmEmitter<'a> {
             f.instruction(&Instruction::LocalSet(d));
           }
           IrType::F32x8 => {
-            let (off, sub_lane) = if *lane < 4 {
-              (0u32, *lane as u8)
-            } else {
-              (16u32, (*lane - 4) as u8)
-            };
+            let (off, sub_lane) = if *lane < 4 { (0u32, *lane as u8) } else { (16u32, (*lane - 4) as u8) };
             f.instruction(&Instruction::LocalGet(v));
             f.instruction(&Instruction::V128Load(mem_arg(off, 3)));
             f.instruction(&Instruction::F32x4ExtractLane(sub_lane));

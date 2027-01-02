@@ -14,11 +14,10 @@ pub use borrow::infer_borrows;
 pub use dce::{compute_required_runtime_features, eliminate_dead_code};
 pub use effects::{CallGraphSccs, FnEffectFlags, compute_call_graph_sccs, compute_fn_effect_flags};
 pub use ir::{
-  ArrayLayoutId, BasicBlock, BlockId, DictId, EnumId, EnumLayout, FieldLayout, FuncId, FusedBufKind, HostOp, InlineArrayLayout,
-  IrBigIntBinaryOp, IrBigIntUnaryOp, IrBinOp, IrBitUnaryOp, IrDbTxOp, IrExternFn, IrFunction, IrInst, IrMathF64BinaryOp,
-  FusedRange, IrMathF64UnaryOp, IrModule, IrTest, IrType, IrUnOp, LocalId, Ownership, RcKind, SimdBinOpKind,
-  SimdCmpOp, SimdUnOpKind, SoaColArg, SourceLoc, SourceLocId, StringId,
-  StructId, StructLayout, Terminator, TraitDict, VariantLayout,
+  ArrayLayoutId, BasicBlock, BlockId, DictId, EnumId, EnumLayout, FieldLayout, FuncId, FusedBufKind, FusedRange, HostOp,
+  InlineArrayLayout, IrBigIntBinaryOp, IrBigIntUnaryOp, IrBinOp, IrBitUnaryOp, IrDbTxOp, IrExternFn, IrFunction, IrInst,
+  IrMathF64BinaryOp, IrMathF64UnaryOp, IrModule, IrTest, IrType, IrUnOp, LocalId, Ownership, RcKind, SimdBinOpKind, SimdCmpOp,
+  SimdUnOpKind, SoaColArg, SourceLoc, SourceLocId, StringId, StructId, StructLayout, Terminator, TraitDict, VariantLayout,
 };
 pub use layout::{
   MAX_INLINE_POD_BYTES, MAX_INLINE_POD_FIELDS, PodTarget, PodVecLayout, is_inline_pod_struct, pod_vec_elem_layout,

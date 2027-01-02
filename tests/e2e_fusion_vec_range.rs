@@ -330,7 +330,10 @@ fn main() with(Console) {
   let ir = lower_program(&typed);
   let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
   assert!(raw_ll.contains("__gob_soa_fused_fold_"), "expected fused fold:\n{raw_ll}");
-  assert!(raw_ll.contains("zext i64") && raw_ll.contains("icmp uge i128") && raw_ll.contains("icmp ugt i128"), "{raw_ll}");
+  assert!(
+    raw_ll.contains("zext i64") && raw_ll.contains("icmp uge i128") && raw_ll.contains("icmp ugt i128"),
+    "{raw_ll}"
+  );
 
   assert_eq!(run_native("range_usize", src), "10 20 0 0 6");
 }

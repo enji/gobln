@@ -1161,10 +1161,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
       for c in cols {
         let sid = self.next_meta_id;
         self.next_meta_id += 1;
-        let _ = writeln!(
-          self.alias_meta_defs,
-          "!{sid} = distinct !{{!{sid}, !{dom_id}, !\"col_{c}\"}}"
-        );
+        let _ = writeln!(self.alias_meta_defs, "!{sid} = distinct !{{!{sid}, !{dom_id}, !\"col_{c}\"}}");
         col_scope_ids.push((c, sid));
       }
       for &(c, sid) in &col_scope_ids {
@@ -1173,14 +1170,9 @@ declare i64 @gob_hob_wake(ptr, ptr)
         let _ = writeln!(self.alias_meta_defs, "!{scope_list_id} = !{{!{sid}}}");
         let noalias_list_id = self.next_meta_id;
         self.next_meta_id += 1;
-        let others: Vec<String> = col_scope_ids
-          .iter()
-          .filter(|(oc, _)| *oc != c)
-          .map(|(_, osid)| format!("!{osid}"))
-          .collect();
+        let others: Vec<String> = col_scope_ids.iter().filter(|(oc, _)| *oc != c).map(|(_, osid)| format!("!{osid}")).collect();
         let _ = writeln!(self.alias_meta_defs, "!{noalias_list_id} = !{{{}}}", others.join(", "));
-        self.soa_alias_list_cache
-          .insert((ir_fn.id, d, c), (scope_list_id, noalias_list_id));
+        self.soa_alias_list_cache.insert((ir_fn.id, d, c), (scope_list_id, noalias_list_id));
       }
     }
   }

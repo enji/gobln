@@ -13095,13 +13095,7 @@ impl<'a> TypeChecker<'a> {
   }
 
   #[inline(never)]
-  fn try_check_simd_intrinsic(
-    &mut self,
-    name: &str,
-    type_args: &[TypeExpr],
-    args: &[Expr],
-    span: Span,
-  ) -> Option<TypedExpr> {
+  fn try_check_simd_intrinsic(&mut self, name: &str, type_args: &[TypeExpr], args: &[Expr], span: Span) -> Option<TypedExpr> {
     let err = |this: &mut Self, msg: String| {
       this.diagnostics.push(this.diag(E0202_TYPE_MISMATCH, msg, span));
       TypedExpr {
@@ -13112,11 +13106,9 @@ impl<'a> TypeChecker<'a> {
     };
     let reject_targs = |this: &mut Self| {
       if !type_args.is_empty() {
-        this.diagnostics.push(this.diag(
-          E0206_ARITY_MISMATCH,
-          format!("`{name}` does not take type arguments"),
-          span,
-        ));
+        this
+          .diagnostics
+          .push(this.diag(E0206_ARITY_MISMATCH, format!("`{name}` does not take type arguments"), span));
       }
     };
     match name {
@@ -13194,7 +13186,8 @@ impl<'a> TypeChecker<'a> {
           span,
         });
       }
-      "fma" | "sqrt" | "rsqrt_approx" | "min" | "max" | "lane" | "sum" | "sum_reassoc" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" => {}
+      "fma" | "sqrt" | "rsqrt_approx" | "min" | "max" | "lane" | "sum" | "sum_reassoc" | "eq" | "ne" | "lt" | "le" | "gt"
+      | "ge" => {}
       _ => return None,
     }
     let first = args.first()?;
@@ -13269,11 +13262,7 @@ impl<'a> TypeChecker<'a> {
         let a = self.check_expr(&args[0], Some(&vec_ty));
         let b = self.check_expr(&args[1], Some(&vec_ty));
         self.expect_ty_match(&vec_ty, &b.ty, b.span, &format!("`{name}` argument"));
-        let op = if name == "min" {
-          IntrinsicOp::SimdMin
-        } else {
-          IntrinsicOp::SimdMax
-        };
+        let op = if name == "min" { IntrinsicOp::SimdMin } else { IntrinsicOp::SimdMax };
         Some(TypedExpr {
           kind: TypedExprKind::IntrinsicCall { op, args: vec![a, b] },
           ty: vec_ty,
@@ -13859,10 +13848,7 @@ impl<'a> TypeChecker<'a> {
           ));
         };
         let Ty::Struct(dst_sid) = self.resolve_ty(&dst_elem) else {
-          return Some(err(
-            self,
-            format!("`SoaVec[T]` `{name}` requires a flat POD struct element"),
-          ));
+          return Some(err(self, format!("`SoaVec[T]` `{name}` requires a flat POD struct element")));
         };
         let mut dst_cols = Vec::with_capacity(args.len() - 2);
         let mut seen_cols: HashSet<u32> = HashSet::new();
@@ -13878,10 +13864,7 @@ impl<'a> TypeChecker<'a> {
             }
           };
           if col_sid != dst_sid {
-            return Some(err(
-              self,
-              format!("`{name}` destination columns must belong to `dst_vec`"),
-            ));
+            return Some(err(self, format!("`{name}` destination columns must belong to `dst_vec`")));
           }
           let same_dst_var = match (&dst_vec.kind, &col_vec.kind) {
             (TypedExprKind::Var(a), TypedExprKind::Var(b)) => a == b,
@@ -13894,15 +13877,8 @@ impl<'a> TypeChecker<'a> {
             ));
           }
           if !seen_cols.insert(dst_col_idx) {
-            let fname = self.structs[dst_sid.0]
-              .fields
-              .get(dst_col_idx as usize)
-              .map(|(n, _)| n.as_str())
-              .unwrap_or("?");
-            return Some(err(
-              self,
-              format!("`{name}` contains duplicate destination column `{fname}`"),
-            ));
+            let fname = self.structs[dst_sid.0].fields.get(dst_col_idx as usize).map(|(n, _)| n.as_str()).unwrap_or("?");
+            return Some(err(self, format!("`{name}` contains duplicate destination column `{fname}`")));
           }
           dst_cols.push(dst_col_idx);
         }
@@ -13938,11 +13914,7 @@ impl<'a> TypeChecker<'a> {
             ));
           }
           for (&col_idx, elem_ty) in dst_cols.iter().zip(tup_tys.iter()) {
-            let dst_fty = self.structs[dst_sid.0]
-              .fields
-              .get(col_idx as usize)
-              .map(|(_, t)| t.clone())
-              .unwrap_or(Ty::Error);
+            let dst_fty = self.structs[dst_sid.0].fields.get(col_idx as usize).map(|(_, t)| t.clone()).unwrap_or(Ty::Error);
             self.expect_ty_match(&dst_fty, elem_ty, stream.span, "`SoaVec` write_cols tuple element");
           }
         }
@@ -14745,7 +14717,10 @@ impl<'a> TypeChecker<'a> {
     };
     let init = self.check_expr(&args[1], expected);
     let acc_ty = self.resolve_ty(&init.ty);
-    if !matches!(acc_ty, Ty::I32 | Ty::I64 | Ty::Usize | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Error) {
+    if !matches!(
+      acc_ty,
+      Ty::I32 | Ty::I64 | Ty::Usize | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Error
+    ) {
       self.diagnostics.push(self.diag(
         E0208_INVALID_OPERATION,
         format!(

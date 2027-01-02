@@ -10,16 +10,22 @@ use gobln_typeck::{Ty, TypedExpr, TypedExprKind, TypedLambda};
 
 use crate::effects::{self, FnEffectFlags};
 use crate::ir::{
-  BlockId, FusedBufKind, FusedRange, IrBinOp, IrFunction, IrInst, IrType, LocalId, Ownership, SoaColArg, StructId,
-  Terminator,
+  BlockId, FusedBufKind, FusedRange, IrBinOp, IrFunction, IrInst, IrType, LocalId, Ownership, SoaColArg, StructId, Terminator,
 };
 use crate::lower::FnBuilder;
 
 /// Compile-time-only source descriptor for a fused stream.
 #[derive(Debug, Clone)]
 pub(crate) enum StreamSource {
-  SoaCol { vec: LocalId, col_idx: u32, elem_ty: IrType },
-  VecBuf { vec: LocalId, elem_ty: IrType },
+  SoaCol {
+    vec: LocalId,
+    col_idx: u32,
+    elem_ty: IrType,
+  },
+  VecBuf {
+    vec: LocalId,
+    elem_ty: IrType,
+  },
   Range {
     start: LocalId,
     end: LocalId,
@@ -163,11 +169,7 @@ fn build_stream_op<'a>(
         elem_ty,
       }))
     }
-    TypedExprKind::Range {
-      start,
-      end,
-      inclusive,
-    } => {
+    TypedExprKind::Range { start, end, inclusive } => {
       let st_ty = builder.lower_ty(&start.ty);
       let en_ty = builder.lower_ty(&end.ty);
       if st_ty != en_ty || !matches!(st_ty, IrType::I32 | IrType::I64 | IrType::Usize) {
@@ -316,10 +318,9 @@ fn region_insts_are_pure(
           return false;
         }
       }
-      Terminator::Return { .. }
-      | Terminator::ReturnMulti { .. }
-      | Terminator::Trap { .. }
-      | Terminator::Unreachable => return false,
+      Terminator::Return { .. } | Terminator::ReturnMulti { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {
+        return false;
+      }
     }
   }
   true
@@ -477,12 +478,8 @@ fn lower_fused_write(
   mut vec_locals: HashMap<String, LocalId>,
 ) -> Option<LocalId> {
   let (dst_kind, sink_vec, sink_cols, dst_ir_ty) = match sink {
-    StreamSink::WriteSoaCols { dst_vec, dst_cols } => {
-      (FusedBufKind::SoaCol, dst_vec, dst_cols, IrType::SoaVecPtr)
-    }
-    StreamSink::WriteVec { dst_vec, dst_elem_ty } => {
-      (FusedBufKind::VecBuf, dst_vec, vec![(0u32, dst_elem_ty)], IrType::VecPtr)
-    }
+    StreamSink::WriteSoaCols { dst_vec, dst_cols } => (FusedBufKind::SoaCol, dst_vec, dst_cols, IrType::SoaVecPtr),
+    StreamSink::WriteVec { dst_vec, dst_elem_ty } => (FusedBufKind::VecBuf, dst_vec, vec![(0u32, dst_elem_ty)], IrType::VecPtr),
     StreamSink::Fold { .. } => unreachable!(),
   };
 
@@ -732,11 +729,7 @@ fn lower_fused_write(
   } else {
     for (k, &(_, sink_ty)) in sink_cols.iter().enumerate() {
       if sink_ty != IrType::Unit {
-        let v = final_store_vals
-          .get(k)
-          .copied()
-          .flatten()
-          .unwrap_or_else(|| hfb.new_local(sink_ty));
+        let v = final_store_vals.get(k).copied().flatten().unwrap_or_else(|| hfb.new_local(sink_ty));
         hfb.emit(IrInst::SoaColStore {
           ptr: col_params[k],
           index: idx,
@@ -1136,7 +1129,10 @@ mod tests {
 
   #[test]
   fn region_purity_accepts_pure_single_and_multiblock_if_else() {
-    let pure_add = IrInst::ConstI64 { dst: LocalId(1), val: 42 };
+    let pure_add = IrInst::ConstI64 {
+      dst: LocalId(1),
+      val: 42,
+    };
     // Single-block pure with an impure instruction strictly after `end_idx` (must not bleed).
     let single = vec![make_bb(
       0,

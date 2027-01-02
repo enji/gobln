@@ -2217,7 +2217,23 @@ impl<'a> Parser<'a> {
       TokenKind::LowerIdent(s) => {
         matches!(
           s.as_str(),
-          "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "usize" | "f32" | "f64" | "f32x4" | "f32x8" | "f64x2" | "boolx4" | "boolx8" | "boolx2" | "bool" | "char"
+          "i32"
+            | "i64"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "usize"
+            | "f32"
+            | "f64"
+            | "f32x4"
+            | "f32x8"
+            | "f64x2"
+            | "boolx4"
+            | "boolx8"
+            | "boolx2"
+            | "bool"
+            | "char"
         ) && matches!(self.peek_kind(2), TokenKind::RBracket | TokenKind::Comma)
       }
       TokenKind::UpperIdent(s) => {
