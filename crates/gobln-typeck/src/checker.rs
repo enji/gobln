@@ -237,6 +237,7 @@ const RESERVED_TYPES: &[&str] = &[
     "Arena",
     "Id",
     "Grid",
+    "SoaVec",
     "NonEmpty",
     "Range",
     "RangeFrom",
@@ -600,6 +601,7 @@ impl<'a> TypeChecker<'a> {
                 | "SortedMap"
                 | "Heap"
                 | "Grid"
+                | "SoaVec"
                 | "NonEmpty"
                 | "Arena"
                 | "Id"
@@ -3950,6 +3952,17 @@ impl<'a> TypeChecker<'a> {
                     "Grid" => {
                         self.resolve_unary_generic("Grid", args, te.span, |t| Ty::Grid(Box::new(t)))
                     }
+                    "SoaVec" => {
+                        let t = self.resolve_unary_generic("SoaVec", args, te.span, |t| {
+                            Ty::SoaVec(Box::new(t))
+                        });
+                        if let Ty::SoaVec(inner) = &t
+                            && !matches!(**inner, Ty::Error)
+                        {
+                            self.check_soa_vec_elem(inner, te.span);
+                        }
+                        t
+                    }
                     "NonEmpty" => self.resolve_unary_generic("NonEmpty", args, te.span, |t| {
                         Ty::NonEmpty(Box::new(t))
                     }),
@@ -5292,6 +5305,34 @@ impl<'a> TypeChecker<'a> {
                     span,
                 }
             }
+            Ty::SoaCol(sid, fidx) => {
+                let sid = *sid;
+                let fidx = *fidx;
+                let fty = self.structs[sid.0]
+                    .fields
+                    .get(fidx as usize)
+                    .map(|(_, t)| t.clone())
+                    .unwrap_or(Ty::Error);
+                let col_vec = match tb.kind {
+                    TypedExprKind::SoaColAccess { vec, .. } => *vec,
+                    _ => {
+                        self.diagnostics.push(self.diag(
+                            E0208_INVALID_OPERATION,
+                            "a `SoaVec[T]` column handle is transient and cannot be stored; index it directly as `s.field[i]`".to_string(),
+                            span,
+                        ));
+                        return self.err_expr(span);
+                    }
+                };
+                TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::SoaColGet(fidx),
+                        args: vec![col_vec, ti],
+                    },
+                    ty: fty,
+                    span,
+                }
+            }
             Ty::Error => TypedExpr {
                 kind: TypedExprKind::Error,
                 ty: Ty::Error,
@@ -5772,6 +5813,45 @@ impl<'a> TypeChecker<'a> {
                         ty: Ty::Error,
                         span,
                     }
+                }
+            }
+            Ty::SoaVec(inner) => {
+                let elem = self.resolve_ty(inner);
+                if let Ty::Struct(sid) = elem {
+                    let found = self.structs[sid.0]
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .find(|(_, (n, _))| n == field)
+                        .map(|(idx, (_, fty))| (idx, fty.clone()));
+                    let sname = self.structs[sid.0].name.clone();
+                    if let Some((idx, _fty)) = found {
+                        TypedExpr {
+                            kind: TypedExprKind::SoaColAccess {
+                                vec: Box::new(typed_base),
+                                col: idx as u32,
+                            },
+                            ty: Ty::SoaCol(sid, idx as u32),
+                            span,
+                        }
+                    } else {
+                        self.diagnostics.push(self.diag(
+                            E0207_INVALID_FIELD,
+                            format!("`SoaVec[{sname}]` has no column `{field}`"),
+                            span,
+                        ));
+                        self.err_expr(span)
+                    }
+                } else {
+                    self.diagnostics.push(self.diag(
+                        E0207_INVALID_FIELD,
+                        format!(
+                            "`SoaVec[T]` column access requires a flat POD struct element, found `{}`",
+                            self.ty_str(&elem)
+                        ),
+                        span,
+                    ));
+                    self.err_expr(span)
                 }
             }
             Ty::Error => TypedExpr {
@@ -6490,6 +6570,21 @@ impl<'a> TypeChecker<'a> {
                 if matches!(
                     func_part,
                     "new" | "width" | "height" | "get" | "set" | "coords" | "entries"
+                ) =>
+            {
+                return true;
+            }
+            "soa"
+                if matches!(
+                    func_part,
+                    "new"
+                        | "with_capacity"
+                        | "len"
+                        | "push"
+                        | "swap_remove"
+                        | "map_col"
+                        | "get"
+                        | "set"
                 ) =>
             {
                 return true;
@@ -13108,6 +13203,9 @@ impl<'a> TypeChecker<'a> {
         if let Some(res) = self.try_check_hasher_intrinsic(name, args, span) {
             return Some(res);
         }
+        if let Some(res) = self.try_check_soa_intrinsic(name, type_args, args, expected, span) {
+            return Some(res);
+        }
 
         let normalized_name = name
             .strip_prefix("std::collections::array::")
@@ -15038,6 +15136,362 @@ impl<'a> TypeChecker<'a> {
     }
 
     #[inline(never)]
+    fn try_check_soa_intrinsic(
+        &mut self,
+        name: &str,
+        type_args: &[TypeExpr],
+        args: &[Expr],
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Option<TypedExpr> {
+        let err = |this: &mut Self, msg: String| {
+            this.diagnostics
+                .push(this.diag(E0202_TYPE_MISMATCH, msg, span));
+            TypedExpr {
+                kind: TypedExprKind::Error,
+                ty: Ty::Error,
+                span,
+            }
+        };
+        match name {
+            "soa::new" | "SoaVec::new" => {
+                if !self.check_arity(name, args, 0, span) {
+                    return Some(self.err_expr(span));
+                }
+                if type_args.len() > 1 {
+                    self.diagnostics.push(
+                        self.diag(
+                            E0206_ARITY_MISMATCH,
+                            format!(
+                                "`{name}` expects 1 type argument, found {}",
+                                type_args.len()
+                            ),
+                            span,
+                        )
+                        .with_expected("1")
+                        .with_actual(type_args.len().to_string()),
+                    );
+                    return Some(self.err_expr(span));
+                }
+                let elem = if let Some(ta) = type_args.first() {
+                    self.resolve_type_expr(ta)
+                } else if let Some(Ty::SoaVec(t)) = expected {
+                    (**t).clone()
+                } else {
+                    self.diagnostics.push(self.diag(
+                        E0202_TYPE_MISMATCH,
+                        format!(
+                            "`{name}` requires a type argument (`{name}[MyStruct]()`) or a `SoaVec[T]` result annotation"
+                        ),
+                        span,
+                    ));
+                    return Some(self.err_expr(span));
+                };
+                self.check_soa_vec_elem(&elem, span);
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::SoaNew,
+                        args: vec![],
+                    },
+                    ty: Ty::SoaVec(Box::new(elem)),
+                    span,
+                })
+            }
+            "soa::with_capacity" | "SoaVec::with_capacity" => {
+                if !self.check_arity(name, args, 1, span) {
+                    return Some(self.err_expr(span));
+                }
+                if type_args.len() > 1 {
+                    self.diagnostics.push(
+                        self.diag(
+                            E0206_ARITY_MISMATCH,
+                            format!(
+                                "`{name}` expects 1 type argument, found {}",
+                                type_args.len()
+                            ),
+                            span,
+                        )
+                        .with_expected("1")
+                        .with_actual(type_args.len().to_string()),
+                    );
+                    return Some(self.err_expr(span));
+                }
+                let cap = self.check_expr(&args[0], Some(&Ty::Usize));
+                self.expect_ty_match(
+                    &Ty::Usize,
+                    &cap.ty,
+                    cap.span,
+                    "`SoaVec` with_capacity capacity",
+                );
+                let elem = if let Some(ta) = type_args.first() {
+                    self.resolve_type_expr(ta)
+                } else if let Some(Ty::SoaVec(t)) = expected {
+                    (**t).clone()
+                } else {
+                    self.diagnostics.push(self.diag(
+                        E0202_TYPE_MISMATCH,
+                        format!(
+                            "`{name}` requires a type argument (`{name}[MyStruct](cap)`) or a `SoaVec[T]` result annotation"
+                        ),
+                        span,
+                    ));
+                    return Some(self.err_expr(span));
+                };
+                self.check_soa_vec_elem(&elem, span);
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::SoaWithCapacity,
+                        args: vec![cap],
+                    },
+                    ty: Ty::SoaVec(Box::new(elem)),
+                    span,
+                })
+            }
+            "soa::len" => {
+                if !self.check_arity(name, args, 1, span) {
+                    return Some(self.err_expr(span));
+                }
+                let s = self.check_expr(&args[0], None);
+                if matches!(self.resolve_ty(&s.ty), Ty::SoaVec(_)) {
+                    Some(TypedExpr {
+                        kind: TypedExprKind::IntrinsicCall {
+                            op: IntrinsicOp::SoaLen,
+                            args: vec![s],
+                        },
+                        ty: Ty::Usize,
+                        span,
+                    })
+                } else {
+                    Some(err(
+                        self,
+                        format!(
+                            "`{name}` expects `SoaVec[T]`, found `{}`",
+                            self.ty_str(&s.ty)
+                        ),
+                    ))
+                }
+            }
+            "soa::push" => {
+                if !self.check_arity(name, args, 2, span) {
+                    return Some(self.err_expr(span));
+                }
+                let s = self.check_expr(&args[0], None);
+                if let Ty::SoaVec(elem) = self.resolve_ty(&s.ty) {
+                    let v = self.check_expr(&args[1], Some(&elem));
+                    self.expect_ty_match(&elem, &v.ty, v.span, "`SoaVec` push element");
+                    Some(TypedExpr {
+                        kind: TypedExprKind::IntrinsicCall {
+                            op: IntrinsicOp::SoaPush,
+                            args: vec![s, v],
+                        },
+                        ty: Ty::SoaVec(elem),
+                        span,
+                    })
+                } else {
+                    Some(err(
+                        self,
+                        format!(
+                            "`{name}` expects `SoaVec[T]`, found `{}`",
+                            self.ty_str(&s.ty)
+                        ),
+                    ))
+                }
+            }
+            "soa::swap_remove" => {
+                if !self.check_arity(name, args, 2, span) {
+                    return Some(self.err_expr(span));
+                }
+                let s = self.check_expr(&args[0], None);
+                if let Ty::SoaVec(elem) = self.resolve_ty(&s.ty) {
+                    let idx = self.check_expr(&args[1], Some(&Ty::Usize));
+                    self.expect_ty_match(
+                        &Ty::Usize,
+                        &idx.ty,
+                        idx.span,
+                        "`SoaVec` swap_remove index",
+                    );
+                    Some(TypedExpr {
+                        kind: TypedExprKind::IntrinsicCall {
+                            op: IntrinsicOp::SoaSwapRemove,
+                            args: vec![s, idx],
+                        },
+                        ty: Ty::SoaVec(elem),
+                        span,
+                    })
+                } else {
+                    Some(err(
+                        self,
+                        format!(
+                            "`{name}` expects `SoaVec[T]`, found `{}`",
+                            self.ty_str(&s.ty)
+                        ),
+                    ))
+                }
+            }
+            "soa::get" => {
+                if !self.check_arity(name, args, 2, span) {
+                    return Some(self.err_expr(span));
+                }
+                let c = self.check_expr(&args[0], None);
+                let Ty::SoaCol(sid, fidx) = self.resolve_ty(&c.ty) else {
+                    return Some(err(
+                        self,
+                        format!(
+                            "`{name}` expects a `SoaVec[T]` column handle `s.field`, found `{}`",
+                            self.ty_str(&c.ty)
+                        ),
+                    ));
+                };
+                let idx = self.check_expr(&args[1], Some(&Ty::Usize));
+                self.expect_ty_match(&Ty::Usize, &idx.ty, idx.span, "`SoaVec` column index");
+                let col_vec = match &c.kind {
+                    TypedExprKind::SoaColAccess { vec, .. } => (**vec).clone(),
+                    _ => return Some(self.err_expr(span)),
+                };
+                let fty = self.structs[sid.0]
+                    .fields
+                    .get(fidx as usize)
+                    .map(|(_, t)| t.clone())
+                    .unwrap_or(Ty::Error);
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::SoaColGet(fidx),
+                        args: vec![col_vec, idx],
+                    },
+                    ty: fty,
+                    span,
+                })
+            }
+            "soa::set" => {
+                if !self.check_arity(name, args, 3, span) {
+                    return Some(self.err_expr(span));
+                }
+                let c = self.check_expr(&args[0], None);
+                let Ty::SoaCol(sid, fidx) = self.resolve_ty(&c.ty) else {
+                    return Some(err(
+                        self,
+                        format!(
+                            "`{name}` expects a `SoaVec[T]` column handle `s.field`, found `{}`",
+                            self.ty_str(&c.ty)
+                        ),
+                    ));
+                };
+                let idx = self.check_expr(&args[1], Some(&Ty::Usize));
+                self.expect_ty_match(&Ty::Usize, &idx.ty, idx.span, "`SoaVec` column index");
+                let fty = self.structs[sid.0]
+                    .fields
+                    .get(fidx as usize)
+                    .map(|(_, t)| t.clone())
+                    .unwrap_or(Ty::Error);
+                let val = self.check_expr(&args[2], Some(&fty));
+                self.expect_ty_match(&fty, &val.ty, val.span, "`SoaVec` column value");
+                let col_vec = match &c.kind {
+                    TypedExprKind::SoaColAccess { vec, .. } => (**vec).clone(),
+                    _ => return Some(self.err_expr(span)),
+                };
+                Some(TypedExpr {
+                    kind: TypedExprKind::IntrinsicCall {
+                        op: IntrinsicOp::SoaColSet(fidx),
+                        args: vec![col_vec, idx, val],
+                    },
+                    ty: Ty::SoaVec(Box::new(Ty::Struct(sid))),
+                    span,
+                })
+            }
+            "soa::map_col" => {
+                if !self.check_arity(name, args, 4, span) {
+                    return Some(self.err_expr(span));
+                }
+                let s = self.check_expr(&args[0], None);
+                let Ty::SoaVec(elem) = self.resolve_ty(&s.ty) else {
+                    return Some(err(
+                        self,
+                        format!(
+                            "`{name}` expects `SoaVec[T]` as its first argument, found `{}`",
+                            self.ty_str(&s.ty)
+                        ),
+                    ));
+                };
+                let Ty::Struct(sid) = self.resolve_ty(&elem) else {
+                    return Some(err(
+                        self,
+                        "`SoaVec[T]` column update requires a flat POD struct element".to_string(),
+                    ));
+                };
+                let dst_typed = self.check_expr(&args[1], None);
+                let src_typed = self.check_expr(&args[2], None);
+                let (dst_col, src_col) = match (&dst_typed.kind, &src_typed.kind) {
+                    (
+                        TypedExprKind::SoaColAccess { col: d, .. },
+                        TypedExprKind::SoaColAccess { col: sr, .. },
+                    ) => (*d, *sr),
+                    _ => {
+                        return Some(err(
+                            self,
+                            format!(
+                                "`{name}` expects two `s.field` column handles as arguments 2 and 3"
+                            ),
+                        ));
+                    }
+                };
+                if dst_col == src_col {
+                    return Some(err(
+                        self,
+                        format!(
+                            "`{name}` requires distinct destination and source columns (`noalias` soundness)"
+                        ),
+                    ));
+                }
+                let dst_fty = self.structs[sid.0]
+                    .fields
+                    .get(dst_col as usize)
+                    .map(|(_, t)| t.clone())
+                    .unwrap_or(Ty::Error);
+                let src_fty = self.structs[sid.0]
+                    .fields
+                    .get(src_col as usize)
+                    .map(|(_, t)| t.clone())
+                    .unwrap_or(Ty::Error);
+                let ExprKind::Lambda(lam) = &args[3].kind else {
+                    return Some(err(
+                        self,
+                        format!(
+                            "`{name}` expects a 2-parameter lambda `|dst, src| ...` as its fourth argument"
+                        ),
+                    ));
+                };
+                let captures = crate::closure::collect_lambda_free_vars(self, lam);
+                let typed_lam = self.check_lambda(
+                    lam,
+                    vec![dst_fty.clone(), src_fty.clone()],
+                    Some(&dst_fty),
+                    false,
+                );
+                if typed_lam.body.ty != Ty::Error {
+                    self.expect_ty_match(
+                        &dst_fty,
+                        &typed_lam.body.ty,
+                        typed_lam.body.span,
+                        "`SoaVec` map_col lambda result",
+                    );
+                }
+                Some(TypedExpr {
+                    kind: TypedExprKind::SoaMapCol {
+                        vec: Box::new(s),
+                        dst_col,
+                        src_col,
+                        body: Box::new(typed_lam),
+                        captures,
+                    },
+                    ty: Ty::SoaVec(elem),
+                    span,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    #[inline(never)]
     fn try_check_grid_intrinsic(
         &mut self,
         name: &str,
@@ -15489,6 +15943,69 @@ impl<'a> TypeChecker<'a> {
             kind: TypedExprKind::Error,
             ty: Ty::Error,
             span,
+        }
+    }
+
+    /// Phase 1 `SoaVec[T]`: `T` must be a flat POD struct whose every field is a scalar POD
+    /// (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `bool`).
+    fn check_soa_vec_elem(&mut self, elem: &Ty, span: Span) {
+        let resolved = self.resolve_ty(elem);
+        if matches!(resolved, Ty::Error | Ty::Var(_) | Ty::Unknown) {
+            return;
+        }
+        let Ty::Struct(sid) = resolved else {
+            self.diagnostics.push(
+                self.diag(
+                    E0208_INVALID_OPERATION,
+                    format!(
+                        "`SoaVec[T]` requires a flat POD struct element, found `{}`",
+                        self.ty_str(&resolved)
+                    ),
+                    span,
+                )
+                .with_hint(
+                    "Phase 1 `SoaVec[T]` supports only a `type` whose fields are scalar PODs (`i32`/`i64`, `u8`..`u64`, `usize`, `f32`, `f64`, `bool`). Use `Vec[T]` for other element types."
+                        .to_string(),
+                ),
+            );
+            return;
+        };
+        let fields = self.structs[sid.0].fields.clone();
+        let sname = self.structs[sid.0].name.clone();
+        for (fname, fty) in fields {
+            let fty = self.resolve_ty(&fty);
+            if matches!(fty, Ty::Error | Ty::Var(_) | Ty::Unknown) {
+                continue;
+            }
+            let ok = matches!(
+                fty,
+                Ty::I32
+                    | Ty::I64
+                    | Ty::U8
+                    | Ty::U16
+                    | Ty::U32
+                    | Ty::U64
+                    | Ty::Usize
+                    | Ty::F32
+                    | Ty::F64
+                    | Ty::Bool
+            );
+            if !ok {
+                self.diagnostics.push(
+                    self.diag(
+                        E0208_INVALID_OPERATION,
+                        format!(
+                            "`SoaVec[{sname}]` field `{fname}` has unsupported non-POD type `{}`",
+                            self.ty_str(&fty)
+                        ),
+                        span,
+                    )
+                    .with_hint(
+                        "Phase 1 `SoaVec[T]` columns must be scalar POD fields; `String`, `Vec`, `enum`, nested `struct`, tuples, closures, and other RC/heap-managed types are not allowed."
+                            .to_string(),
+                    ),
+                );
+            }
         }
     }
 
@@ -19171,6 +19688,7 @@ fn is_builtin_len_ty(ty: &Ty) -> bool {
             | Ty::Heap(_)
             | Ty::Arena(_)
             | Ty::Grid(_)
+            | Ty::SoaVec(_)
             | Ty::NonEmpty(_)
             | Ty::BitSet
             | Ty::Error
@@ -19273,6 +19791,12 @@ pub fn builtin_adl_methods(
             "grid",
             &["width", "height", "get", "set", "coords", "entries"],
         )),
+        "SoaVec" => Some((
+            "std::collections::soa",
+            "soa",
+            &["push", "swap_remove", "map_col"],
+        )),
+        "SoaCol" => Some(("std::collections::soa", "soa", &["get", "set"])),
         "NonEmpty" => Some((
             "std::collections::nonempty",
             "nonempty",
@@ -19383,6 +19907,8 @@ fn builtin_adl_target(ty: &Ty, fn_name: &str) -> Option<(&'static str, &'static 
         Ty::Deque(_) => "Deque",
         Ty::Heap(_) => "Heap",
         Ty::Grid(_) => "Grid",
+        Ty::SoaVec(_) => "SoaVec",
+        Ty::SoaCol(_, _) => "SoaCol",
         Ty::NonEmpty(_) => "NonEmpty",
         Ty::Arena(_) => "Arena",
         Ty::F32 => "f32",

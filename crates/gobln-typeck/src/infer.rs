@@ -210,6 +210,7 @@ impl<'a> TypeChecker<'a> {
             Ty::Arena(t) => Ty::Arena(Box::new(self.default_int_vars_deep(&t))),
             Ty::Id(t) => Ty::Id(Box::new(self.default_int_vars_deep(&t))),
             Ty::Grid(t) => Ty::Grid(Box::new(self.default_int_vars_deep(&t))),
+            Ty::SoaVec(t) => Ty::SoaVec(Box::new(self.default_int_vars_deep(&t))),
             Ty::NonEmpty(t) => Ty::NonEmpty(Box::new(self.default_int_vars_deep(&t))),
             Ty::Range(t) => Ty::Range(Box::new(self.default_int_vars_deep(&t))),
             Ty::RangeFrom(t) => Ty::RangeFrom(Box::new(self.default_int_vars_deep(&t))),
@@ -326,6 +327,7 @@ impl<'a> TypeChecker<'a> {
             Ty::Arena(t) => Ty::Arena(Box::new(self.resolve_ty(&t))),
             Ty::Id(t) => Ty::Id(Box::new(self.resolve_ty(&t))),
             Ty::Grid(t) => Ty::Grid(Box::new(self.resolve_ty(&t))),
+            Ty::SoaVec(t) => Ty::SoaVec(Box::new(self.resolve_ty(&t))),
             Ty::NonEmpty(t) => Ty::NonEmpty(Box::new(self.resolve_ty(&t))),
             Ty::Range(t) => Ty::Range(Box::new(self.resolve_ty(&t))),
             Ty::RangeFrom(t) => Ty::RangeFrom(Box::new(self.resolve_ty(&t))),
@@ -372,6 +374,7 @@ impl<'a> TypeChecker<'a> {
             | Ty::Arena(t)
             | Ty::Id(t)
             | Ty::Grid(t)
+            | Ty::SoaVec(t)
             | Ty::NonEmpty(t)
             | Ty::Range(t)
             | Ty::RangeFrom(t)
@@ -516,6 +519,9 @@ impl<'a> TypeChecker<'a> {
             (Ty::Arena(x), Ty::Arena(y)) => self.unify_tys(&x, &y).map(|t| Ty::Arena(Box::new(t))),
             (Ty::Id(x), Ty::Id(y)) => self.unify_tys(&x, &y).map(|t| Ty::Id(Box::new(t))),
             (Ty::Grid(x), Ty::Grid(y)) => self.unify_tys(&x, &y).map(|t| Ty::Grid(Box::new(t))),
+            (Ty::SoaVec(x), Ty::SoaVec(y)) => {
+                self.unify_tys(&x, &y).map(|t| Ty::SoaVec(Box::new(t)))
+            }
             (Ty::NonEmpty(x), Ty::NonEmpty(y)) => {
                 self.unify_tys(&x, &y).map(|t| Ty::NonEmpty(Box::new(t)))
             }
@@ -635,6 +641,7 @@ impl<'a> TypeChecker<'a> {
             Ty::Arena(t) => Ty::Arena(Box::new(self.replace_unresolved_vars(*t, reported))),
             Ty::Id(t) => Ty::Id(Box::new(self.replace_unresolved_vars(*t, reported))),
             Ty::Grid(t) => Ty::Grid(Box::new(self.replace_unresolved_vars(*t, reported))),
+            Ty::SoaVec(t) => Ty::SoaVec(Box::new(self.replace_unresolved_vars(*t, reported))),
             Ty::NonEmpty(t) => Ty::NonEmpty(Box::new(self.replace_unresolved_vars(*t, reported))),
             Ty::Range(t) => Ty::Range(Box::new(self.replace_unresolved_vars(*t, reported))),
             Ty::RangeFrom(t) => Ty::RangeFrom(Box::new(self.replace_unresolved_vars(*t, reported))),
@@ -863,6 +870,13 @@ impl<'a> TypeChecker<'a> {
             TypedExprKind::VecUpdate { vec, index, body } => {
                 self.zonk_expr(vec, reported);
                 self.zonk_expr(index, reported);
+                self.zonk_lambda(body, reported);
+            }
+            TypedExprKind::SoaColAccess { vec, .. } => {
+                self.zonk_expr(vec, reported);
+            }
+            TypedExprKind::SoaMapCol { vec, body, .. } => {
+                self.zonk_expr(vec, reported);
                 self.zonk_lambda(body, reported);
             }
             TypedExprKind::MapUpdate {

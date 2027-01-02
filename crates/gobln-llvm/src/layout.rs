@@ -31,6 +31,8 @@ pub fn native_size(ty: IrType) -> u64 {
         | IrType::SortedMapPtr
         | IrType::HeapPtr
         | IrType::GridPtr
+        | IrType::SoaVecPtr
+        | IrType::SoaColPtr
         | IrType::BitSetPtr
         | IrType::DictPtr
         | IrType::EffectDictPtr
@@ -76,6 +78,8 @@ pub fn llvm_ty(ty: IrType) -> &'static str {
         | IrType::SortedMapPtr
         | IrType::HeapPtr
         | IrType::GridPtr
+        | IrType::SoaVecPtr
+        | IrType::SoaColPtr
         | IrType::BitSetPtr
         | IrType::DictPtr
         | IrType::EffectDictPtr

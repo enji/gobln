@@ -649,6 +649,10 @@ fn is_pure_terminating_expr(expr: &TypedExpr, meta: &FnAnalysisMeta<'_>) -> bool
                 && is_pure_terminating_expr(index, meta)
                 && is_pure_terminating_block(&body.body, meta)
         }
+        TypedExprKind::SoaColAccess { vec, .. } => is_pure_terminating_expr(vec, meta),
+        TypedExprKind::SoaMapCol { vec, body, .. } => {
+            is_pure_terminating_expr(vec, meta) && is_pure_terminating_block(&body.body, meta)
+        }
         TypedExprKind::MapUpdate {
             map,
             key,
@@ -1368,6 +1372,15 @@ fn collect_calls_expr(
             }
             collect_calls_block(&body.body, &lenv, meta, out);
         }
+        TypedExprKind::SoaColAccess { vec, .. } => collect_calls_expr(vec, env, meta, out),
+        TypedExprKind::SoaMapCol { vec, body, .. } => {
+            collect_calls_expr(vec, env, meta, out);
+            let mut lenv = env.clone();
+            for (pname, _) in &body.params {
+                lenv.remove_binding(pname);
+            }
+            collect_calls_block(&body.body, &lenv, meta, out);
+        }
         TypedExprKind::MapUpdate {
             map,
             key,
@@ -1859,6 +1872,13 @@ impl<'a> TypeChecker<'a> {
             TypedExprKind::VecUpdate { vec, index, body } => {
                 self.check_unbounded_expr(vec, false);
                 self.check_unbounded_expr(index, false);
+                self.check_unbounded_block(&body.body, false);
+            }
+            TypedExprKind::SoaColAccess { vec, .. } => {
+                self.check_unbounded_expr(vec, false);
+            }
+            TypedExprKind::SoaMapCol { vec, body, .. } => {
+                self.check_unbounded_expr(vec, false);
                 self.check_unbounded_block(&body.body, false);
             }
             TypedExprKind::MapUpdate {

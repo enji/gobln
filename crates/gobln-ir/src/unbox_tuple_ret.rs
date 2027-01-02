@@ -71,9 +71,22 @@ fn collect_non_call_func_refs(module: &IrModule) -> HashSet<FuncId> {
                     | IrInst::AsyncOffloadCall { body_fn, .. } => {
                         refs.insert(*body_fn);
                     }
+                    IrInst::SoaMapCol { func: fid, .. } => {
+                        refs.insert(*fid);
+                    }
                     IrInst::Call { .. } | IrInst::CallMulti { .. } => {}
                     // All remaining variants contain no `FuncId`.
-                    IrInst::ConstI32 { .. }
+                    IrInst::SoaNew { .. }
+                    | IrInst::SoaWithCapacity { .. }
+                    | IrInst::SoaLen { .. }
+                    | IrInst::SoaPush { .. }
+                    | IrInst::SoaSwapRemove { .. }
+                    | IrInst::SoaColGet { .. }
+                    | IrInst::SoaColSet { .. }
+                    | IrInst::SoaColLoad { .. }
+                    | IrInst::SoaColStore { .. }
+                    | IrInst::IndexAddNuw { .. }
+                    | IrInst::ConstI32 { .. }
                     | IrInst::ConstI64 { .. }
                     | IrInst::ConstU8 { .. }
                     | IrInst::ConstU16 { .. }

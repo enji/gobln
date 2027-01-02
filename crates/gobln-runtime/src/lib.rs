@@ -45,6 +45,12 @@ unsafe extern "C" {
     fn c_realloc(ptr: *mut core::ffi::c_void, size: usize) -> *mut core::ffi::c_void;
     #[link_name = "free"]
     fn c_free(ptr: *mut core::ffi::c_void);
+    #[link_name = "posix_memalign"]
+    fn c_posix_memalign(
+        memptr: *mut *mut core::ffi::c_void,
+        alignment: usize,
+        size: usize,
+    ) -> core::ffi::c_int;
 }
 static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
 static SYS_ARGS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
@@ -235,6 +241,97 @@ pub extern "C" fn gob_alloc_uninit(size: usize) -> *mut u8 {
     let ptr = alloc_raw(size, false);
     telemetry_on_alloc();
     ptr
+}
+
+// 32-byte aligned allocation for `SoaVec[T]` column buffers (vectorizer wants `align 32`).
+// On 64-bit Linux/macOS `posix_memalign` + `free`; elsewhere a 32-byte hidden size header
+// (`[alloc_size: usize, pad: 3*usize]`) so `dealloc` can reconstruct the exact `Layout`.
+#[inline(always)]
+#[allow(dead_code)]
+fn alloc32_size_header(_size: usize) -> usize {
+    32
+}
+
+unsafe fn alloc32(size: usize, zeroed: bool) -> *mut u8 {
+    let req = size.max(32);
+    let aligned = (req + 31) & !31;
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    {
+        let mut raw: *mut core::ffi::c_void = ptr::null_mut();
+        let rc = unsafe { c_posix_memalign(&mut raw, 32, aligned) };
+        if rc != 0 || raw.is_null() {
+            std::process::abort();
+        }
+        if zeroed {
+            unsafe { ptr::write_bytes(raw as *mut u8, 0, aligned) };
+        }
+        raw as *mut u8
+    }
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    )))]
+    {
+        let hdr = alloc32_size_header(size);
+        let total = hdr + aligned;
+        let layout = Layout::from_size_align(total, 32).expect("valid aligned alloc layout");
+        let raw = unsafe {
+            if zeroed {
+                alloc_zeroed(layout)
+            } else {
+                alloc(layout)
+            }
+        };
+        if raw.is_null() {
+            std::process::abort();
+        }
+        unsafe {
+            *(raw as *mut usize) = total;
+            raw.add(hdr)
+        }
+    }
+}
+
+unsafe fn free32(ptr: *mut u8, _size: usize) {
+    if ptr.is_null() {
+        return;
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    ))]
+    {
+        unsafe { c_free(ptr.cast::<core::ffi::c_void>()) };
+    }
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "macos"),
+        target_pointer_width = "64"
+    )))]
+    {
+        let hdr = alloc32_size_header(_size);
+        unsafe {
+            let raw = ptr.sub(hdr);
+            let total = *(raw as *const usize);
+            let layout = Layout::from_size_align(total, 32).expect("valid aligned free layout");
+            dealloc(raw, layout);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_alloc_aligned32(size: usize) -> *mut u8 {
+    let ptr = unsafe { alloc32(size, false) };
+    telemetry_on_alloc();
+    ptr
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_free_aligned32(ptr: *mut u8, size: usize) {
+    unsafe { free32(ptr, size) };
+    telemetry_on_free();
 }
 
 #[unsafe(no_mangle)]
@@ -475,9 +572,312 @@ pub extern "C" fn gob_rc_dec(ptr: *mut u8, kind: i32) {
                 }
                 gob_free(data);
             }
+            13 => {
+                // SoaVec: free every 32-byte aligned column buffer, then the header.
+                let ncols = (*((ptr.add(24)) as *const i64)).max(0) as usize;
+                let cap = (*((ptr.add(16)) as *const i64)).max(0) as usize;
+                for c in 0..ncols {
+                    let col_ptr = *(ptr.add(32 + 8 * c) as *const *mut u8);
+                    let col_size =
+                        (*((ptr.add(32 + 8 * ncols + 8 * c)) as *const i64)).max(0) as usize;
+                    if !col_ptr.is_null() {
+                        free32(col_ptr, cap.saturating_mul(col_size));
+                    }
+                }
+            }
             _ => {}
         }
         gob_free(ptr);
+    }
+}
+
+// ============================================================================
+// SoaVec[T] (Phase 1): `[rc(+0), len(+8), cap(+16), ncols(+24), col_ptrs(+32), col_sizes(+32+8*ncols)]`
+// Each column is a separate 32-byte aligned allocation shared by one len/cap.
+// ============================================================================
+
+#[inline]
+unsafe fn soa_ncols(s: *const u8) -> usize {
+    unsafe { (*((s.add(24)) as *const i64)).max(0) as usize }
+}
+
+#[inline]
+unsafe fn soa_col_idx(s: *const u8, col: i64) -> usize {
+    let n = unsafe { soa_ncols(s) };
+    let c = col.max(0) as usize;
+    if c >= n {
+        let msg = "soa column index out of bounds";
+        gob_contract_trap(msg.as_ptr(), msg.len() as i64);
+    }
+    c
+}
+
+#[inline]
+unsafe fn soa_col_ptr_raw(s: *const u8, c: usize) -> *mut u8 {
+    unsafe { *(s.add(32 + 8 * c) as *const *mut u8) }
+}
+
+#[inline]
+unsafe fn soa_col_size_raw(s: *const u8, c: usize) -> usize {
+    let n = unsafe { soa_ncols(s) };
+    unsafe { (*((s.add(32 + 8 * n + 8 * c)) as *const i64)).max(0) as usize }
+}
+
+unsafe fn soa_write_elem(dst: *mut u8, size: usize, val: i64) {
+    unsafe {
+        match size {
+            8 => *(dst as *mut i64) = val,
+            4 => *(dst as *mut u32) = val as u32,
+            2 => *(dst as *mut u16) = val as u16,
+            1 => *dst = val as u8,
+            _ => {
+                let bytes = val.to_le_bytes();
+                for i in 0..size.min(8) {
+                    *dst.add(i) = bytes[i];
+                }
+            }
+        }
+    }
+}
+
+unsafe fn soa_read_elem(src: *const u8, size: usize) -> i64 {
+    unsafe {
+        match size {
+            8 => *(src as *const i64),
+            4 => (*(src as *const u32)) as i64,
+            2 => (*(src as *const u16)) as i64,
+            1 => (*src) as i64,
+            _ => 0,
+        }
+    }
+}
+
+unsafe fn soa_copy_elem(dst: *mut u8, src: *const u8, size: usize) {
+    unsafe {
+        if dst != src as *mut u8 {
+            ptr::copy_nonoverlapping(src, dst, size);
+        }
+    }
+}
+
+/// Clones a `SoaVec` header + all column buffers (used when `rc != 1`).
+unsafe fn soa_clone(s: *mut u8) -> *mut u8 {
+    unsafe {
+        let ncols = soa_ncols(s);
+        let len = (*((s.add(8)) as *const i64)).max(0) as usize;
+        let cap = (*((s.add(16)) as *const i64)).max(0) as usize;
+        let hdr = 32 + 16 * ncols;
+        let n = gob_alloc(hdr);
+        *(n as *mut i64) = 1;
+        *(n.add(8) as *mut i64) = len as i64;
+        *(n.add(16) as *mut i64) = cap as i64;
+        *(n.add(24) as *mut i64) = ncols as i64;
+        for c in 0..ncols {
+            let size = soa_col_size_raw(s, c);
+            *(n.add(32 + 8 * ncols + 8 * c) as *mut i64) = size as i64;
+            let old_p = soa_col_ptr_raw(s, c);
+            if old_p.is_null() || cap == 0 {
+                *(n.add(32 + 8 * c) as *mut *mut u8) = ptr::null_mut();
+            } else {
+                let new_p = alloc32(cap * size, false);
+                ptr::copy_nonoverlapping(old_p, new_p, len * size);
+                *(n.add(32 + 8 * c) as *mut *mut u8) = new_p;
+            }
+        }
+        gob_rc_dec(s, 13);
+        n
+    }
+}
+
+unsafe fn soa_ensure_unique(s: *mut u8) -> *mut u8 {
+    unsafe {
+        if *(s as *const i64) == 1 {
+            s
+        } else {
+            soa_clone(s)
+        }
+    }
+}
+
+unsafe fn soa_ensure_cap(s: *mut u8, needed: usize) {
+    unsafe {
+        let cap = (*((s.add(16)) as *const i64)).max(0) as usize;
+        if needed <= cap {
+            return;
+        }
+        let ncols = soa_ncols(s);
+        let mut new_cap = cap.max(4);
+        while new_cap < needed {
+            new_cap *= 2;
+        }
+        for c in 0..ncols {
+            let size = soa_col_size_raw(s, c);
+            let old_p = soa_col_ptr_raw(s, c);
+            let new_p = alloc32(new_cap.saturating_mul(size), false);
+            if !old_p.is_null() {
+                let len = (*((s.add(8)) as *const i64)).max(0) as usize;
+                ptr::copy_nonoverlapping(old_p, new_p, len * size);
+                free32(old_p, cap.saturating_mul(size));
+            }
+            *(s.add(32 + 8 * c) as *mut *mut u8) = new_p;
+        }
+        *(s.add(16) as *mut i64) = new_cap as i64;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_soa_ensure_unique(s: *mut u8) -> *mut u8 {
+    unsafe { soa_ensure_unique(s) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_soa_new(ncols: i64, col_sizes: *const i64) -> *mut u8 {
+    unsafe {
+        let n = ncols.max(0) as usize;
+        let hdr = 32 + 16 * n;
+        let s = gob_alloc(hdr);
+        *(s as *mut i64) = 1;
+        *(s.add(8) as *mut i64) = 0;
+        *(s.add(16) as *mut i64) = 0;
+        *(s.add(24) as *mut i64) = n as i64;
+        for c in 0..n {
+            *(s.add(32 + 8 * c) as *mut *mut u8) = ptr::null_mut();
+            let sz = if col_sizes.is_null() {
+                8
+            } else {
+                *col_sizes.add(c)
+            };
+            *(s.add(32 + 8 * n + 8 * c) as *mut i64) = sz.max(1);
+        }
+        s
+    }
+}
+
+/// Allocates an empty `SoaVec[T]` with pre-allocated 32-byte aligned column buffers
+/// (`len = 0`, `cap = cap`), avoiding repeated doubling reallocs during initialization.
+/// `cap < 0` traps (matching runtime conventions); `cap == 0` behaves like `gob_soa_new`.
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_soa_with_capacity(
+    ncols: i64,
+    col_sizes: *const i64,
+    cap: i64,
+) -> *mut u8 {
+    unsafe {
+        if cap < 0 {
+            let msg = "with_capacity: capacity out of bounds";
+            gob_contract_trap(msg.as_ptr(), msg.len() as i64);
+        }
+        let cap = cap as usize;
+        let s = gob_soa_new(ncols, col_sizes);
+        let n = soa_ncols(s);
+        if cap == 0 {
+            return s;
+        }
+        for c in 0..n {
+            let size = soa_col_size_raw(s, c);
+            let bytes = cap
+                .checked_mul(size)
+                .expect("soa with_capacity size overflow");
+            let p = alloc32(bytes, false);
+            *(s.add(32 + 8 * c) as *mut *mut u8) = p;
+        }
+        *(s.add(16) as *mut i64) = cap as i64;
+        s
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_soa_len(s: *const u8) -> i64 {
+    if s.is_null() {
+        0
+    } else {
+        unsafe { *(s.add(8) as *const i64) }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_soa_col_ptr(s: *const u8, col: i64) -> *mut u8 {
+    if s.is_null() {
+        return ptr::null_mut();
+    }
+    unsafe {
+        let c = soa_col_idx(s, col);
+        soa_col_ptr_raw(s, c)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_soa_push_value(s: *mut u8, vals: *const i64) -> *mut u8 {
+    unsafe {
+        let s = soa_ensure_unique(s);
+        let len = (*((s.add(8)) as *const i64)).max(0) as usize;
+        soa_ensure_cap(s, len + 1);
+        let ncols = soa_ncols(s);
+        for c in 0..ncols {
+            let size = soa_col_size_raw(s, c);
+            let p = soa_col_ptr_raw(s, c).add(len * size);
+            let v = if vals.is_null() { 0 } else { *vals.add(c) };
+            soa_write_elem(p, size, v);
+        }
+        *(s.add(8) as *mut i64) = (len + 1) as i64;
+        s
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_soa_swap_remove(s: *mut u8, idx: i64) -> *mut u8 {
+    unsafe {
+        let len = (*((s.add(8)) as *const i64)).max(0) as i64;
+        if idx < 0 || idx >= len {
+            let msg = "index out of bounds";
+            gob_contract_trap(msg.as_ptr(), msg.len() as i64);
+        }
+        let s = soa_ensure_unique(s);
+        let last = len - 1;
+        if idx != last {
+            let ncols = soa_ncols(s);
+            for c in 0..ncols {
+                let size = soa_col_size_raw(s, c);
+                let base = soa_col_ptr_raw(s, c);
+                let dst = base.add((idx as usize) * size);
+                let src = base.add((last as usize) * size);
+                soa_copy_elem(dst, src, size);
+            }
+        }
+        *(s.add(8) as *mut i64) = last;
+        s
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_soa_col_get(s: *const u8, col: i64, idx: i64) -> i64 {
+    unsafe {
+        let len = (*((s.add(8)) as *const i64)).max(0) as i64;
+        if idx < 0 || idx >= len {
+            let msg = "index out of bounds";
+            gob_contract_trap(msg.as_ptr(), msg.len() as i64);
+        }
+        let c = soa_col_idx(s, col);
+        let size = soa_col_size_raw(s, c);
+        let p = soa_col_ptr_raw(s, c).add((idx as usize) * size);
+        soa_read_elem(p, size)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gob_soa_col_set(s: *mut u8, col: i64, idx: i64, val: i64) -> *mut u8 {
+    unsafe {
+        let len = (*((s.add(8)) as *const i64)).max(0) as i64;
+        if idx < 0 || idx >= len {
+            let msg = "index out of bounds";
+            gob_contract_trap(msg.as_ptr(), msg.len() as i64);
+        }
+        let s = soa_ensure_unique(s);
+        let c = soa_col_idx(s, col);
+        let size = soa_col_size_raw(s, c);
+        let p = soa_col_ptr_raw(s, c).add((idx as usize) * size);
+        soa_write_elem(p, size, val);
+        s
     }
 }
 
@@ -5148,6 +5548,118 @@ mod tests {
             String::from_utf8_lossy(&out.stderr).contains("index out of bounds"),
             "missing trap message in stderr: {}",
             String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn soa_vec_columns_are_32b_aligned_across_growths_and_swap_remove_works() {
+        let _lock = LiveAllocsLock::acquire();
+        let before = gob_get_live_allocs();
+        let sizes: [i64; 2] = [4, 4];
+        let mut s = gob_soa_new(2, sizes.as_ptr());
+        assert_eq!(gob_soa_len(s), 0);
+        // Push 9 elements to force several growths (cap 4 -> 8 -> 16).
+        for k in 0..9i64 {
+            let vals: [i64; 2] = [k * 10, k * 10 + 1];
+            s = gob_soa_push_value(s, vals.as_ptr());
+            for c in 0..2i64 {
+                let p = gob_soa_col_ptr(s, c);
+                assert!(!p.is_null(), "column {c} pointer must be non-null");
+                assert_eq!(
+                    p as usize % 32,
+                    0,
+                    "column {c} buffer must be 32-byte aligned after push {k}"
+                );
+            }
+        }
+        assert_eq!(gob_soa_len(s), 9);
+        assert_eq!(gob_soa_col_get(s, 0, 8), 80);
+        assert_eq!(gob_soa_col_get(s, 1, 8), 81);
+        // swap_remove(1) moves the last element into slot 1 and shortens len.
+        s = gob_soa_swap_remove(s, 1);
+        assert_eq!(gob_soa_len(s), 8);
+        assert_eq!(gob_soa_col_get(s, 0, 1), 80);
+        assert_eq!(gob_soa_col_get(s, 1, 1), 81);
+        // Column write parity.
+        s = gob_soa_col_set(s, 1, 0, 99);
+        assert_eq!(gob_soa_col_get(s, 1, 0), 99);
+        gob_rc_dec(s, 13);
+        assert_eq!(
+            gob_get_live_allocs() - before,
+            0,
+            "soa vec leaked {} allocations",
+            gob_get_live_allocs() - before
+        );
+    }
+
+    #[test]
+    fn soa_vec_swap_remove_traps_on_oob() {
+        if std::env::var_os("GOBLN_SUBPROC_SOA_OOB").is_some() {
+            let sizes: [i64; 1] = [4];
+            let s = gob_soa_new(1, sizes.as_ptr());
+            let _ = gob_soa_swap_remove(s, 0);
+            return;
+        }
+        let exe = std::env::current_exe().expect("current_exe");
+        let out = std::process::Command::new(exe)
+            .args(["--exact", "tests::soa_vec_swap_remove_traps_on_oob"])
+            .env("GOBLN_SUBPROC_SOA_OOB", "1")
+            .output()
+            .expect("spawn subprocess");
+        assert_eq!(
+            out.status.code(),
+            Some(102),
+            "expected gob_contract_trap exit 102, got {:?}\nstderr: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn soa_vec_with_capacity_preallocates_aligned_columns_without_realloc() {
+        let _lock = LiveAllocsLock::acquire();
+        let before = gob_get_live_allocs();
+        let sizes: [i64; 2] = [4, 4];
+
+        // cap = 0 behaves like gob_soa_new (empty header, null columns).
+        let z = gob_soa_with_capacity(2, sizes.as_ptr(), 0);
+        assert_eq!(gob_soa_len(z), 0);
+        assert!(gob_soa_col_ptr(z, 0).is_null());
+        assert!(gob_soa_col_ptr(z, 1).is_null());
+        gob_rc_dec(z, 13);
+
+        // cap = 1024: len = 0, cap = 1024, 32-byte aligned columns, no realloc up to cap.
+        let mut s = gob_soa_with_capacity(2, sizes.as_ptr(), 1024);
+        assert_eq!(gob_soa_len(s), 0);
+        assert_eq!(unsafe { *((s.add(16)) as *const i64) }, 1024);
+        let p0 = gob_soa_col_ptr(s, 0);
+        let p1 = gob_soa_col_ptr(s, 1);
+        assert_eq!(p0 as usize % 32, 0, "column 0 must be 32-byte aligned");
+        assert_eq!(p1 as usize % 32, 0, "column 1 must be 32-byte aligned");
+        assert!(!p0.is_null() && !p1.is_null());
+        for k in 0..1024i64 {
+            let vals: [i64; 2] = [k * 3, k * 3 + 1];
+            s = gob_soa_push_value(s, vals.as_ptr());
+        }
+        assert_eq!(gob_soa_len(s), 1024);
+        assert_eq!(
+            gob_soa_col_ptr(s, 0),
+            p0,
+            "pushing up to cap must not reallocate column 0"
+        );
+        assert_eq!(
+            gob_soa_col_ptr(s, 1),
+            p1,
+            "pushing up to cap must not reallocate column 1"
+        );
+        assert_eq!(gob_soa_col_get(s, 0, 1023), 1023 * 3);
+        assert_eq!(gob_soa_col_get(s, 1, 1023), 1023 * 3 + 1);
+        gob_rc_dec(s, 13);
+        assert_eq!(
+            gob_get_live_allocs() - before,
+            0,
+            "soa vec with_capacity leaked {} allocations",
+            gob_get_live_allocs() - before
         );
     }
 }

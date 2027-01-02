@@ -96,6 +96,8 @@ fn pod_scalar_size_align(ty: IrType, target: PodTarget) -> Option<(usize, usize)
         | IrType::SortedMapPtr
         | IrType::HeapPtr
         | IrType::GridPtr
+        | IrType::SoaVecPtr
+        | IrType::SoaColPtr
         | IrType::BitSetPtr
         | IrType::DictPtr
         | IrType::EffectDictPtr

@@ -251,6 +251,14 @@ pub enum IntrinsicOp {
     GridHeight,
     GridGet,
     GridSet,
+    // Structure-of-arrays vector `SoaVec[T]` (Phase 1: flat POD struct, 32-byte aligned columns).
+    SoaNew,
+    SoaWithCapacity,
+    SoaLen,
+    SoaPush,
+    SoaSwapRemove,
+    SoaColGet(u32),
+    SoaColSet(u32),
     NonEmptyNew,
     NonEmptyFromVec,
     NonEmptyHead,
@@ -725,6 +733,19 @@ pub enum TypedExprKind {
     VecNextPermutation {
         vec: Box<TypedExpr>,
         cmp: Box<TypedLambda>,
+    },
+    /// Transient `s.field` column handle on a `SoaVec[T]` (typed as `Ty::SoaCol`).
+    SoaColAccess {
+        vec: Box<TypedExpr>,
+        col: u32,
+    },
+    /// `soa::map_col(s, s.dst, s.src, |d, src| ...)`: outlined column update loop.
+    SoaMapCol {
+        vec: Box<TypedExpr>,
+        dst_col: u32,
+        src_col: u32,
+        body: Box<TypedLambda>,
+        captures: Vec<(String, Ty)>,
     },
     /// `Failed.raise(err)` raises `Failed[E]` (lowered to zero-cost early return).
     FailedRaise {

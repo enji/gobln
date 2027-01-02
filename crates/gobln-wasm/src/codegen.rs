@@ -9690,6 +9690,20 @@ impl<'a> WasmEmitter<'a> {
                 // SQLite/PostgreSQL/hob staticlib runtimes are native-LLVM only.
                 f.instruction(&Instruction::Unreachable);
             }
+            // SoaVec[T] (Phase 1) is implemented on the native LLVM backend only.
+            IrInst::SoaNew { .. }
+            | IrInst::SoaWithCapacity { .. }
+            | IrInst::SoaLen { .. }
+            | IrInst::SoaPush { .. }
+            | IrInst::SoaSwapRemove { .. }
+            | IrInst::SoaColGet { .. }
+            | IrInst::SoaColSet { .. }
+            | IrInst::SoaMapCol { .. }
+            | IrInst::SoaColLoad { .. }
+            | IrInst::SoaColStore { .. }
+            | IrInst::IndexAddNuw { .. } => {
+                f.instruction(&Instruction::Unreachable);
+            }
         }
         if !cache_handled {
             if may_invalidate_wasm_vec_cache(inst) {
@@ -11850,6 +11864,16 @@ fn inst_def_for_hoist(inst: &IrInst) -> Option<LocalId> {
         | IrInst::BitSetRemove { dst, .. }
         | IrInst::BitSetContains { dst, .. }
         | IrInst::BitSetLen { dst, .. }
+        | IrInst::SoaNew { dst, .. }
+        | IrInst::SoaWithCapacity { dst, .. }
+        | IrInst::SoaLen { dst, .. }
+        | IrInst::SoaPush { dst, .. }
+        | IrInst::SoaSwapRemove { dst, .. }
+        | IrInst::SoaColGet { dst, .. }
+        | IrInst::SoaColSet { dst, .. }
+        | IrInst::SoaMapCol { dst, .. }
+        | IrInst::SoaColLoad { dst, .. }
+        | IrInst::IndexAddNuw { dst, .. }
         | IrInst::DictNew { dst, .. }
         | IrInst::EffectDictNew { dst, .. }
         | IrInst::FnMake { dst, .. }
@@ -11989,6 +12013,7 @@ fn rc_kind_to_i32(kind: RcKind) -> i32 {
         RcKind::ClosureEnv => 9,
         RcKind::SortedMap => 10,
         RcKind::Grid => 11,
+        RcKind::SoaVec => 13,
     }
 }
 
@@ -12032,6 +12057,8 @@ fn ir_to_wasm_ty(ty: IrType) -> Option<ValType> {
         | IrType::SortedMapPtr
         | IrType::HeapPtr
         | IrType::GridPtr
+        | IrType::SoaVecPtr
+        | IrType::SoaColPtr
         | IrType::BitSetPtr
         | IrType::DictPtr
         | IrType::EffectDictPtr
@@ -12281,6 +12308,8 @@ fn emit_store(f: &mut Function, ty: IrType, offset: u32) {
         | IrType::SortedMapPtr
         | IrType::HeapPtr
         | IrType::GridPtr
+        | IrType::SoaVecPtr
+        | IrType::SoaColPtr
         | IrType::BitSetPtr
         | IrType::DictPtr
         | IrType::EffectDictPtr
@@ -12328,6 +12357,8 @@ fn emit_load(f: &mut Function, ty: IrType, offset: u32) {
         | IrType::SortedMapPtr
         | IrType::HeapPtr
         | IrType::GridPtr
+        | IrType::SoaVecPtr
+        | IrType::SoaColPtr
         | IrType::BitSetPtr
         | IrType::DictPtr
         | IrType::EffectDictPtr

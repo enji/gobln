@@ -8,7 +8,7 @@ use gobln_ir::{
     Terminator,
 };
 
-use crate::layout::{NATIVE_HDR_SIZE, NativeLayouts, is_ptr_ty, llvm_mem_ty, llvm_ty, native_size};
+use crate::layout::{NATIVE_HDR_SIZE, NativeLayouts, is_ptr_ty, llvm_mem_ty, llvm_ty, native_align, native_size};
 
 const TBAA_VEC_RC: &str = "!12";
 const TBAA_VEC_LEN: &str = "!13";
@@ -71,6 +71,13 @@ struct LlvmEmitter<'a> {
     /// Functions that must keep external linkage and default C calling convention
     /// (entry point, tests, exports, and raw `ClosureMake` targets called indirectly).
     fastcc_excluded: HashSet<FuncId>,
+    /// When emitting a `SoaVec` outlined column loop in SSA form, maps local ids to their
+    /// current SSA value names; `load_local`/`store_local` bypass the alloca slots in this mode.
+    ssa_locals: Option<HashMap<u32, String>>,
+    /// Entry-block scratch `[N x i64]` slots for `SoaPush`/`SoaNew` instruction sites,
+    /// keyed by the instruction's address. Hoisting keeps the stack frame O(1) when the
+    /// instruction sits inside a loop (a per-iteration dynamic alloca grows `%rsp`).
+    soa_entry_slots: HashMap<usize, String>,
 }
 
 impl<'a> LlvmEmitter<'a> {
@@ -202,6 +209,8 @@ impl<'a> LlvmEmitter<'a> {
             env_drop_structs,
             env_drop_names,
             fastcc_excluded,
+            ssa_locals: None,
+            soa_entry_slots: HashMap::new(),
         }
     }
 
@@ -417,6 +426,17 @@ declare ptr @gob_bitset_new()
 declare i64 @gob_bitset_len(ptr readonly)
 declare i32 @gob_bitset_contains(ptr readonly, i64)
 declare ptr @gob_bitset_mutate(ptr, i64, i32)
+declare ptr @gob_alloc_aligned32(i64)
+declare void @gob_free_aligned32(ptr, i64)
+declare ptr @gob_soa_ensure_unique(ptr)
+declare ptr @gob_soa_new(i64, ptr)
+declare ptr @gob_soa_with_capacity(i64, ptr, i64)
+declare i64 @gob_soa_len(ptr readonly)
+declare ptr @gob_soa_col_ptr(ptr readonly, i64)
+declare ptr @gob_soa_push_value(ptr, ptr)
+declare ptr @gob_soa_swap_remove(ptr, i64)
+declare i64 @gob_soa_col_get(ptr readonly, i64, i64)
+declare ptr @gob_soa_col_set(ptr, i64, i64, i64)
 declare void @gob_assert_fail() noreturn
 declare void @gob_assert_fail_msg(ptr readonly, i64) noreturn
 declare void @gob_contract_trap(ptr readonly, i64) noreturn
@@ -709,7 +729,181 @@ declare i64 @gob_hob_wake(ptr, ptr)
         }
     }
 
+    /// Emits a `SoaVec` outlined column loop (`__gob_soa_mapcol_*`) directly in SSA form:
+    /// `phi` induction variable, `noalias`/`align 32` column pointer params (attached by the
+    /// normal param-attribute path in `emit_function`), unchecked scalar loads/stores in the
+    /// body, and `add nuw` increment. Returns `false` without emitting anything when `ir_fn`
+    /// is not the canonical 4-block loop, so the caller falls back to the alloca emitter.
+    fn try_emit_soa_ssa(&mut self, ir_fn: &IrFunction) -> bool {
+        if !ir_fn.name.starts_with("__gob_soa_mapcol_") || ir_fn.blocks.len() != 4 {
+            return false;
+        }
+        let entry = &ir_fn.blocks[0];
+        let Terminator::Jump { target: header_id } = &entry.term else {
+            return false;
+        };
+        let Some(header) = ir_fn.blocks.get(header_id.0 as usize) else {
+            return false;
+        };
+        let Terminator::Branch { then_bb, else_bb, .. } = &header.term else {
+            return false;
+        };
+        let Some(body) = ir_fn.blocks.get(then_bb.0 as usize) else {
+            return false;
+        };
+        let Some(exit) = ir_fn.blocks.get(else_bb.0 as usize) else {
+            return false;
+        };
+        match &body.term {
+            Terminator::Jump { target } if target == header_id => {}
+            _ => return false,
+        }
+        if !matches!(exit.term, Terminator::Return { .. }) {
+            return false;
+        }
+
+        // Induction variable: `idx` is zero-initialised in the entry block, either by
+        // `ConstI64 { dst: idx, val: 0 }` or by `Copy { dst: idx, src: <const0> }`.
+        let mut idx = None;
+        for inst in &entry.insts {
+            match inst {
+                IrInst::ConstI64 { dst, val: 0 } => {
+                    idx = Some(*dst);
+                    break;
+                }
+                IrInst::Copy { dst, src } => {
+                    if entry
+                        .insts
+                        .iter()
+                        .any(|i| matches!(i, IrInst::ConstI64 { dst: d, val: 0 } if d == src))
+                    {
+                        idx = Some(*dst);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(idx) = idx else {
+            return false;
+        };
+
+        // Back-edge: body contains `next = IndexAddNuw(idx, _)` and `Copy idx <- next`.
+        let mut next_local = None;
+        for inst in &body.insts {
+            if let IrInst::IndexAddNuw { dst, lhs, .. } = inst
+                && *lhs == idx
+            {
+                next_local = Some(*dst);
+            }
+        }
+        let Some(next_local) = next_local else {
+            return false;
+        };
+        if !body
+            .insts
+            .iter()
+            .any(|i| matches!(i, IrInst::Copy { dst, src } if *dst == idx && *src == next_local))
+        {
+            return false;
+        }
+
+        let sym = self.fn_sym(ir_fn.id);
+        let ret_ty = llvm_ty(ir_fn.ret_type).to_string();
+        let mut param_decls = Vec::new();
+        for &(lid, ty, own) in &ir_fn.params {
+            if ty == IrType::Unit {
+                continue;
+            }
+            let lt = llvm_ty(ty);
+            let attr = if matches!(ty, IrType::InlineArray(_)) {
+                " noalias"
+            } else if ty == IrType::SoaColPtr {
+                if own == Ownership::Borrowed {
+                    " noalias readonly align 32"
+                } else {
+                    " noalias align 32"
+                }
+            } else if is_ptr_ty(ty) && own == Ownership::Borrowed {
+                " readonly"
+            } else {
+                ""
+            };
+            param_decls.push(format!("{lt}{attr} %p{}", lid.0));
+        }
+        let linkage_cc = self.fn_def_linkage_cc(ir_fn.id);
+        let _ = writeln!(
+            self.out,
+            "define {linkage_cc}{ret_ty} {sym}({}) {{",
+            param_decls.join(", ")
+        );
+
+        let mut map: HashMap<u32, String> = HashMap::new();
+        for &(lid, ty, _) in &ir_fn.params {
+            if ty != IrType::Unit {
+                map.insert(lid.0, format!("%p{}", lid.0));
+            }
+        }
+        let phi_name = format!("%phi{}", idx.0);
+        map.insert(idx.0, phi_name.clone());
+        map.insert(next_local.0, format!("%next{}", next_local.0));
+        self.ssa_locals = Some(map);
+
+        let empty_promotable: HashMap<LocalId, u64> = HashMap::new();
+
+        // entry block: skip the initial zero definition of `idx` (the phi carries it)
+        let _ = writeln!(self.out, "bb{}:", entry.id.0);
+        for (i, inst) in entry.insts.iter().enumerate() {
+            if let IrInst::ConstI64 { dst, val: 0 } = inst
+                && *dst == idx
+            {
+                continue;
+            }
+            if matches!(inst, IrInst::Copy { dst, .. } if *dst == idx) {
+                continue;
+            }
+            self.emit_inst(ir_fn, &entry.insts, i, inst, &empty_promotable);
+        }
+        self.emit_term(ir_fn, &entry.term);
+
+        // loop header with phi
+        let _ = writeln!(self.out, "bb{}:", header.id.0);
+        let _ = writeln!(
+            self.out,
+            "  {phi_name} = phi i64 [ 0, %bb{} ], [ %next{}, %bb{} ]",
+            entry.id.0, next_local.0, body.id.0
+        );
+        for (i, inst) in header.insts.iter().enumerate() {
+            self.emit_inst(ir_fn, &header.insts, i, inst, &empty_promotable);
+        }
+        self.emit_term(ir_fn, &header.term);
+
+        // body block: skip the back-edge `Copy idx <- next` (the phi carries it)
+        let _ = writeln!(self.out, "bb{}:", body.id.0);
+        for (i, inst) in body.insts.iter().enumerate() {
+            if matches!(inst, IrInst::Copy { dst, .. } if *dst == idx) {
+                continue;
+            }
+            self.emit_inst(ir_fn, &body.insts, i, inst, &empty_promotable);
+        }
+        self.emit_term(ir_fn, &body.term);
+
+        // exit block
+        let _ = writeln!(self.out, "bb{}:", exit.id.0);
+        for (i, inst) in exit.insts.iter().enumerate() {
+            self.emit_inst(ir_fn, &exit.insts, i, inst, &empty_promotable);
+        }
+        self.emit_term(ir_fn, &exit.term);
+        self.out.push_str("}\n\n");
+
+        self.ssa_locals = None;
+        true
+    }
+
     fn emit_function(&mut self, ir_fn: &IrFunction) {
+        if self.try_emit_soa_ssa(ir_fn) {
+            return;
+        }
         let sym = self.fn_sym(ir_fn.id);
         let ret_ty = if let Some(tys) = ir_fn.ret_multi_types(&self.ir.structs) {
             let parts: Vec<&str> = tys.iter().map(|&t| llvm_ty(t)).collect();
@@ -727,6 +921,12 @@ declare i64 @gob_hob_wake(ptr, ptr)
             // InlineArray stack pointers get `noalias` for aggressive LICM/vectorization.
             let attr = if matches!(ty, IrType::InlineArray(_)) {
                 " noalias"
+            } else if ty == IrType::SoaColPtr {
+                if own == Ownership::Borrowed {
+                    " noalias readonly align 32"
+                } else {
+                    " noalias align 32"
+                }
             } else if is_ptr_ty(ty) && own == Ownership::Borrowed {
                 " readonly"
             } else {
@@ -793,6 +993,28 @@ declare i64 @gob_hob_wake(ptr, ptr)
             let _ = writeln!(self.out, "  %_eff_fn_arg_{i} = alloca {{ ptr, ptr }}, align 8");
         }
 
+        // Hoist the `[N x i64]` scratch buffers of `SoaNew`/`SoaPush` into the entry block.
+        // Emitting them inline in a loop basic block would decrement `%rsp` on every
+        // iteration (dynamic alloca), overflowing the stack for large push loops.
+        // One distinct slot per instruction site so multiple/nested sites never clobber.
+        self.soa_entry_slots.clear();
+        for bb in &ir_fn.blocks {
+            for inst in &bb.insts {
+                let n = match inst {
+                    IrInst::SoaPush { vals, .. } => vals.len(),
+                    IrInst::SoaNew { struct_id, .. }
+                    | IrInst::SoaWithCapacity { struct_id, .. } => {
+                        self.ir.structs[struct_id.0 as usize].fields.len()
+                    }
+                    _ => continue,
+                };
+                let slot = self.tmp();
+                let _ = writeln!(self.out, "  {slot} = alloca [{n} x i64], align 8");
+                self.soa_entry_slots
+                    .insert(inst as *const IrInst as usize, slot);
+            }
+        }
+
         // Store parameters into their local slots; zero-initialize non-param slots.
         let param_ids: HashSet<u32> = ir_fn.params.iter().map(|(l, _, _)| l.0).collect();
         for (idx, &ty) in ir_fn.locals.iter().enumerate() {
@@ -838,6 +1060,13 @@ declare i64 @gob_hob_wake(ptr, ptr)
     }
 
     fn load_local(&mut self, ir_fn: &IrFunction, lid: LocalId) -> String {
+        if let Some(map) = &self.ssa_locals {
+            if let Some(v) = map.get(&lid.0) {
+                return v.clone();
+            }
+            let ty = ir_fn.locals[lid.0 as usize];
+            return zero_literal(ty).to_string();
+        }
         let ty = ir_fn.locals[lid.0 as usize];
         let lt = llvm_ty(ty);
         let t = self.tmp();
@@ -947,6 +1176,10 @@ declare i64 @gob_hob_wake(ptr, ptr)
     fn store_local(&mut self, ir_fn: &IrFunction, lid: LocalId, val: &str) {
         let ty = ir_fn.locals[lid.0 as usize];
         if ty == IrType::Unit {
+            return;
+        }
+        if let Some(map) = &mut self.ssa_locals {
+            map.insert(lid.0, val.to_string());
             return;
         }
         let lt = llvm_ty(ty);
@@ -6365,6 +6598,245 @@ declare i64 @gob_hob_wake(ptr, ptr)
                 self.store_local(ir_fn, *dst_err, &err);
                 self.store_local(ir_fn, *dst_val, &val);
             }
+            // ===== SoaVec[T] (Phase 1) =====
+            IrInst::SoaNew { dst, struct_id } => {
+                let fields = &self.ir.structs[struct_id.0 as usize].fields;
+                let ncols = fields.len() as i64;
+                let sizes = match self.soa_entry_slots.get(&(inst as *const IrInst as usize)) {
+                    Some(slot) => slot.clone(),
+                    None => {
+                        let slot = self.tmp();
+                        let _ = writeln!(self.out, "  {slot} = alloca [{ncols} x i64], align 8");
+                        slot
+                    }
+                };
+                for (c, f) in fields.iter().enumerate() {
+                    let sz = native_size(f.ty).max(1);
+                    let p = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {p} = getelementptr [{ncols} x i64], ptr {sizes}, i64 0, i64 {c}"
+                    );
+                    let _ = writeln!(self.out, "  store i64 {sz}, ptr {p}, align 8");
+                }
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_soa_new(i64 {ncols}, ptr {sizes})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::SoaWithCapacity {
+                dst,
+                struct_id,
+                cap,
+            } => {
+                let fields = &self.ir.structs[struct_id.0 as usize].fields;
+                let ncols = fields.len() as i64;
+                let sizes = match self.soa_entry_slots.get(&(inst as *const IrInst as usize)) {
+                    Some(slot) => slot.clone(),
+                    None => {
+                        let slot = self.tmp();
+                        let _ = writeln!(self.out, "  {slot} = alloca [{ncols} x i64], align 8");
+                        slot
+                    }
+                };
+                for (c, f) in fields.iter().enumerate() {
+                    let sz = native_size(f.ty).max(1);
+                    let p = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {p} = getelementptr [{ncols} x i64], ptr {sizes}, i64 0, i64 {c}"
+                    );
+                    let _ = writeln!(self.out, "  store i64 {sz}, ptr {p}, align 8");
+                }
+                let cap_v = self.load_as_i64(ir_fn, *cap);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_soa_with_capacity(i64 {ncols}, ptr {sizes}, i64 {cap_v})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::SoaLen { dst, vec } => {
+                let v = self.load_local(ir_fn, *vec);
+                let t = self.tmp();
+                let _ = writeln!(self.out, "  {t} = call i64 @gob_soa_len(ptr {v})");
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::SoaPush { dst, vec, vals } => {
+                let v = self.load_local(ir_fn, *vec);
+                let n = vals.len();
+                let slot = match self.soa_entry_slots.get(&(inst as *const IrInst as usize)) {
+                    Some(slot) => slot.clone(),
+                    None => {
+                        let slot = self.tmp();
+                        let _ = writeln!(self.out, "  {slot} = alloca [{n} x i64], align 8");
+                        slot
+                    }
+                };
+                for (i, lid) in vals.iter().enumerate() {
+                    let fty = ir_fn.locals[lid.0 as usize];
+                    let raw = self.load_local(ir_fn, *lid);
+                    let packed = self.pack_to_i64(&raw, fty);
+                    let p = self.tmp();
+                    let _ = writeln!(
+                        self.out,
+                        "  {p} = getelementptr [{n} x i64], ptr {slot}, i64 0, i64 {i}"
+                    );
+                    let _ = writeln!(self.out, "  store i64 {packed}, ptr {p}, align 8");
+                }
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_soa_push_value(ptr {v}, ptr {slot})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::SoaSwapRemove { dst, vec, index } => {
+                let v = self.load_local(ir_fn, *vec);
+                let ix = self.load_as_i64(ir_fn, *index);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_soa_swap_remove(ptr {v}, i64 {ix})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::SoaColGet {
+                dst,
+                vec,
+                col,
+                index,
+                elem_ty,
+            } => {
+                let v = self.load_local(ir_fn, *vec);
+                let ix = self.load_as_i64(ir_fn, *index);
+                let raw = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {raw} = call i64 @gob_soa_col_get(ptr {v}, i64 {col}, i64 {ix})"
+                );
+                let val = self.unpack_from_i64(&raw, *elem_ty);
+                self.store_local(ir_fn, *dst, &val);
+            }
+            IrInst::SoaColSet {
+                dst,
+                vec,
+                col,
+                index,
+                val,
+                elem_ty,
+            } => {
+                let v = self.load_local(ir_fn, *vec);
+                let ix = self.load_as_i64(ir_fn, *index);
+                let vv = self.load_local(ir_fn, *val);
+                let packed = self.pack_to_i64(&vv, *elem_ty);
+                let t = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {t} = call ptr @gob_soa_col_set(ptr {v}, i64 {col}, i64 {ix}, i64 {packed})"
+                );
+                self.store_local(ir_fn, *dst, &t);
+            }
+            IrInst::SoaMapCol {
+                dst,
+                vec,
+                dst_col,
+                src_col,
+                func,
+                capture_args,
+            } => {
+                // FBIP write into the destination column requires a uniquely-owned header;
+                // `gob_soa_ensure_unique` clones the columns when `rc != 1`, so `noalias` on
+                // the outlined loop's column pointers is sound.
+                let v0 = self.load_local(ir_fn, *vec);
+                let v = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {v} = call ptr @gob_soa_ensure_unique(ptr {v0})"
+                );
+                let n = self.tmp();
+                let _ = writeln!(self.out, "  {n} = call i64 @gob_soa_len(ptr {v})");
+                let dp = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {dp} = call ptr @gob_soa_col_ptr(ptr {v}, i64 {dst_col})"
+                );
+                let sp = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {sp} = call ptr @gob_soa_col_ptr(ptr {v}, i64 {src_col})"
+                );
+                let mut arg_strs = vec![format!("i64 {n}"), format!("ptr {dp}"), format!("ptr {sp}")];
+                for lid in capture_args.iter() {
+                    let ty = ir_fn.locals[lid.0 as usize];
+                    let lt = llvm_ty(ty);
+                    let cv = self.load_local(ir_fn, *lid);
+                    arg_strs.push(format!("{lt} {cv}"));
+                }
+                let fname = self.fn_sym(*func);
+                let _ = writeln!(
+                    self.out,
+                    "  call fastcc void {fname}({})",
+                    arg_strs.join(", ")
+                );
+                self.store_local(ir_fn, *dst, &v);
+            }
+            IrInst::SoaColLoad {
+                dst,
+                ptr,
+                index,
+                elem_ty,
+            } => {
+                let bp = self.load_local(ir_fn, *ptr);
+                let ix = self.load_as_i64(ir_fn, *index);
+                let lt = llvm_ty(*elem_ty);
+                let al = native_align(*elem_ty);
+                let ep = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {ep} = getelementptr {lt}, ptr {bp}, i64 {ix}"
+                );
+                let val = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {val} = load {lt}, ptr {ep}, align {al}"
+                );
+                self.store_local(ir_fn, *dst, &val);
+            }
+            IrInst::SoaColStore {
+                ptr,
+                index,
+                val,
+                elem_ty,
+            } => {
+                let bp = self.load_local(ir_fn, *ptr);
+                let ix = self.load_as_i64(ir_fn, *index);
+                let vv = self.load_local(ir_fn, *val);
+                let lt = llvm_ty(*elem_ty);
+                let al = native_align(*elem_ty);
+                let ep = self.tmp();
+                let _ = writeln!(
+                    self.out,
+                    "  {ep} = getelementptr {lt}, ptr {bp}, i64 {ix}"
+                );
+                let _ = writeln!(
+                    self.out,
+                    "  store {lt} {vv}, ptr {ep}, align {al}"
+                );
+            }
+            IrInst::IndexAddNuw { dst, lhs, rhs } => {
+                let a = self.load_as_i64(ir_fn, *lhs);
+                let b = self.load_as_i64(ir_fn, *rhs);
+                let pre = self.ssa_locals.as_ref().and_then(|m| m.get(&dst.0).cloned());
+                let t = match pre {
+                    Some(n) => n,
+                    None => self.tmp(),
+                };
+                let _ = writeln!(self.out, "  {t} = add nuw i64 {a}, {b}");
+                self.store_local(ir_fn, *dst, &t);
+            }
         }
     }
 
@@ -8444,6 +8916,7 @@ fn rc_kind_code(kind: RcKind) -> i32 {
         RcKind::SortedMap => 10,
         RcKind::Grid => 11,
         RcKind::Regex => 12,
+        RcKind::SoaVec => 13,
     }
 }
 

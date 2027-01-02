@@ -1115,6 +1115,16 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
         | IrInst::HeapPeek { dst, .. }
         | IrInst::HeapPop { dst, .. }
         | IrInst::GridNew { dst, .. }
+        | IrInst::SoaNew { dst, .. }
+        | IrInst::SoaWithCapacity { dst, .. }
+        | IrInst::SoaLen { dst, .. }
+        | IrInst::SoaPush { dst, .. }
+        | IrInst::SoaSwapRemove { dst, .. }
+        | IrInst::SoaColGet { dst, .. }
+        | IrInst::SoaColSet { dst, .. }
+        | IrInst::SoaMapCol { dst, .. }
+        | IrInst::SoaColLoad { dst, .. }
+        | IrInst::IndexAddNuw { dst, .. }
         | IrInst::GridWidth { dst, .. }
         | IrInst::GridHeight { dst, .. }
         | IrInst::GridGet { dst, .. }
@@ -1184,6 +1194,7 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
         | IrInst::AsyncOffloadCall { dst, .. }
         | IrInst::AsyncRaceCall { dst, .. } => *dst,
         IrInst::CallMulti { .. }
+        | IrInst::SoaColStore { .. }
         | IrInst::StructSetInPlace { .. }
         | IrInst::RcInc { .. }
         | IrInst::RcDec { .. }
@@ -1231,6 +1242,10 @@ pub(crate) fn inst_consumed_uses_non_call(inst: &IrInst) -> Vec<LocalId> {
         IrInst::HeapPop { heap, .. } => vec![*heap],
         IrInst::GridNew { fill, .. } => vec![*fill],
         IrInst::GridSet { grid, val, .. } => vec![*grid, *val],
+        IrInst::SoaPush { vec, .. }
+        | IrInst::SoaSwapRemove { vec, .. }
+        | IrInst::SoaColSet { vec, .. }
+        | IrInst::SoaMapCol { vec, .. } => vec![*vec],
         IrInst::BitSetInsert { bs, .. } | IrInst::BitSetRemove { bs, .. } => vec![*bs],
         IrInst::StringAppend { base, .. }
         | IrInst::StringPushChar { base, .. } => vec![*base],
@@ -1283,6 +1298,16 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
         | IrInst::IntCast { src, .. } => vec![*src],
         IrInst::BinOp { lhs, rhs, .. } | IrInst::SaturatingSub { lhs, rhs, .. } => vec![*lhs, *rhs],
         IrInst::UnOp { operand, .. } => vec![*operand],
+        IrInst::SoaLen { vec, .. }
+        | IrInst::SoaColGet { vec, .. } => vec![*vec],
+        IrInst::SoaWithCapacity { cap, .. } => vec![*cap],
+        IrInst::IndexAddNuw { lhs, rhs, .. } => vec![*lhs, *rhs],
+        IrInst::SoaColLoad { ptr, index, .. } => vec![*ptr, *index],
+        IrInst::SoaColStore { ptr, index, val, .. } => vec![*ptr, *index, *val],
+        IrInst::SoaColSet { index, .. } => vec![*index],
+        IrInst::SoaPush { vec: _, vals, .. } => vals.clone(),
+        IrInst::SoaSwapRemove { index, .. } => vec![*index],
+        IrInst::SoaMapCol { vec: _, capture_args, .. } => capture_args.clone(),
         IrInst::StructGet { base, .. }
         | IrInst::EnumTag { base, .. }
         | IrInst::EnumPayloadGet { base, .. }

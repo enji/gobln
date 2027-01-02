@@ -467,6 +467,8 @@ impl ModuleLowerer {
             Ty::SortedMap(_, _) => IrType::SortedMapPtr,
             Ty::Heap(_) => IrType::HeapPtr,
             Ty::Grid(_) => IrType::GridPtr,
+            Ty::SoaVec(_) => IrType::SoaVecPtr,
+            Ty::SoaCol(_, _) => IrType::SoaColPtr,
             Ty::BitSet => IrType::BitSetPtr,
             Ty::Range(elem) => {
                 let e = self.lower_ty(elem);
@@ -7611,6 +7613,16 @@ impl<'m> FnBuilder<'m> {
                 }
                 res
             }
+            // Transient `s.field` column handle: only valid as an intrinsic argument, which the
+            // type checker already rewrites into `SoaColGet` / `SoaColSet` / `SoaMapCol`.
+            TypedExprKind::SoaColAccess { .. } => None,
+            TypedExprKind::SoaMapCol {
+                vec,
+                dst_col,
+                src_col,
+                body,
+                captures,
+            } => self.lower_soa_map_col(vec, *dst_col, *src_col, body, captures),
             TypedExprKind::Traversal(trav) => self.lower_traversal(expr, trav, &expr.ty, ir_ty),
             TypedExprKind::FieldAccess {
                 base,
@@ -9393,6 +9405,129 @@ impl<'m> FnBuilder<'m> {
                     grid,
                     x,
                     y,
+                    val,
+                    elem_ty,
+                });
+                Some(dst)
+            }
+
+            // ===== SoaVec[T] (Phase 1: flat POD, 32-byte aligned columns) =====
+            IntrinsicOp::SoaNew => {
+                let sid = match res_ty {
+                    Ty::SoaVec(inner) => match &**inner {
+                        Ty::Struct(id) => StructId(id.0 as u32),
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                let dst = self.new_local(IrType::SoaVecPtr);
+                self.emit(IrInst::SoaNew {
+                    dst,
+                    struct_id: sid,
+                });
+                Some(dst)
+            }
+            IntrinsicOp::SoaWithCapacity => {
+                let sid = match res_ty {
+                    Ty::SoaVec(inner) => match &**inner {
+                        Ty::Struct(id) => StructId(id.0 as u32),
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                let cap_ty = self.module.lower_ty(&args[0].ty);
+                let raw_cap = self.lower_expr(&args[0]).expect("SoaVec with_capacity cap");
+                let cap = self.emit_as_i64(raw_cap, cap_ty);
+                let dst = self.new_local(IrType::SoaVecPtr);
+                self.emit(IrInst::SoaWithCapacity {
+                    dst,
+                    struct_id: sid,
+                    cap,
+                });
+                Some(dst)
+            }
+            IntrinsicOp::SoaLen => {
+                let vec = self.lower_expr(&args[0]).expect("soa vec");
+                let dst = self.new_local(IrType::Usize);
+                self.emit(IrInst::SoaLen { dst, vec });
+                Some(dst)
+            }
+            IntrinsicOp::SoaPush => {
+                let vec = self.lower_expr(&args[0]).expect("soa vec");
+                let sid = match &args[0].ty {
+                    Ty::SoaVec(inner) => match &**inner {
+                        Ty::Struct(id) => Some(StructId(id.0 as u32)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let mut vals = Vec::new();
+                match &args[1].kind {
+                    TypedExprKind::NominalTuple { fields, .. } => {
+                        for fe in fields {
+                            let l = self
+                                .lower_expr(fe)
+                                .unwrap_or_else(|| self.new_local(IrType::Unit));
+                            vals.push(l);
+                        }
+                    }
+                    _ => {
+                        let base = self.lower_expr(&args[1]).expect("soa push element");
+                        if let Some(sid) = sid {
+                            let ftys: Vec<IrType> = self.module.structs[sid.0 as usize]
+                                .fields
+                                .iter()
+                                .map(|f| f.ty)
+                                .collect();
+                            for (i, fty) in ftys.into_iter().enumerate() {
+                                let dst_f = self.new_local(fty);
+                                self.emit(IrInst::StructGet {
+                                    dst: dst_f,
+                                    base,
+                                    struct_id: sid,
+                                    field_idx: i,
+                                });
+                                vals.push(dst_f);
+                            }
+                        }
+                    }
+                }
+                let dst = self.new_local(IrType::SoaVecPtr);
+                self.emit(IrInst::SoaPush { dst, vec, vals });
+                Some(dst)
+            }
+            IntrinsicOp::SoaSwapRemove => {
+                let vec = self.lower_expr(&args[0]).expect("soa vec");
+                let index = self.lower_expr(&args[1]).expect("soa index");
+                let dst = self.new_local(IrType::SoaVecPtr);
+                self.emit(IrInst::SoaSwapRemove { dst, vec, index });
+                Some(dst)
+            }
+            IntrinsicOp::SoaColGet(col) => {
+                let vec = self.lower_expr(&args[0]).expect("soa vec");
+                let index = self.lower_expr(&args[1]).expect("soa index");
+                let elem_ty = ir_ty;
+                let dst = self.new_local(elem_ty);
+                self.emit(IrInst::SoaColGet {
+                    dst,
+                    vec,
+                    col,
+                    index,
+                    elem_ty,
+                });
+                Some(dst)
+            }
+            IntrinsicOp::SoaColSet(col) => {
+                let vec = self.lower_expr(&args[0]).expect("soa vec");
+                let index = self.lower_expr(&args[1]).expect("soa index");
+                let elem_ty = self.module.lower_ty(&args[2].ty);
+                let val = self.lower_expr(&args[2]).expect("soa col value");
+                let dst = self.new_local(IrType::SoaVecPtr);
+                self.emit(IrInst::SoaColSet {
+                    dst,
+                    vec,
+                    col,
+                    index,
                     val,
                     elem_ty,
                 });
@@ -12949,6 +13084,190 @@ impl<'m> FnBuilder<'m> {
             }
             _ => val,
         }
+    }
+
+    /// Lowers `soa::map_col(s, s.dst, s.src, |d, src| ...)` into a call to a freshly
+    /// synthesized outlined loop function `__gob_soa_mapcol_<fid>(n, dst, src, captures...)`.
+    ///
+    /// The outlined function has the shape:
+    /// `entry: idx = 0; jump cond` / `cond: cmp = idx < n; branch body/exit` /
+    /// `body: load dst[idx], load src[idx], <lambda>, store dst[idx], idx = add nuw idx 1; jump cond` /
+    /// `exit: return`. The LLVM backend emits this function in SSA form with `noalias` column
+    /// pointer params so the loop vectorizer can analyze the trip count directly.
+    fn lower_soa_map_col(
+        &mut self,
+        vec_expr: &TypedExpr,
+        dst_col: u32,
+        src_col: u32,
+        body: &TypedLambda,
+        captures: &[(String, Ty)],
+    ) -> Option<LocalId> {
+        let vec = self.lower_expr(vec_expr)?;
+        let sid = match &vec_expr.ty {
+            Ty::SoaVec(inner) => match &**inner {
+                Ty::Struct(id) => StructId(id.0 as u32),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let fields = self.module.structs[sid.0 as usize].fields.clone();
+        let dst_fty = fields.get(dst_col as usize).map(|f| f.ty)?;
+        let src_fty = fields.get(src_col as usize).map(|f| f.ty)?;
+
+        // Capture the outer locals that the outlined function reads as explicit parameters.
+        let mut cap_locals: Vec<(String, LocalId, IrType)> = Vec::new();
+        for (name, ty) in captures {
+            let lt = self.module.lower_ty(ty);
+            let l = self.lookup_var(name);
+            cap_locals.push((name.clone(), l, lt));
+        }
+
+        let func_id = self.module.alloc_extra_func_id();
+        let mut hfb = FnBuilder {
+            module: self.module,
+            locals: Vec::new(),
+            blocks: Vec::new(),
+            cur_bb: BlockId(0),
+            scopes: vec![HashMap::new()],
+            scalar_structs: vec![HashMap::new()],
+            bound_recipes: HashMap::new(),
+            guard_skip_bb: None,
+            effect_dicts: HashMap::new(),
+            fail_frames: Vec::new(),
+            loop_vec_cleanups: Vec::new(),
+            return_targets: Vec::new(),
+            allow_lazy_host_dicts: self.allow_lazy_host_dicts,
+            cur_loc: self.cur_loc,
+        };
+        let entry_bb = hfb.new_block();
+        hfb.cur_bb = entry_bb;
+
+        let n_param = hfb.new_local(IrType::I64);
+        let dst_param = hfb.new_local(IrType::SoaColPtr);
+        let src_param = hfb.new_local(IrType::SoaColPtr);
+        let mut params = vec![
+            (n_param, IrType::I64, Ownership::Owned),
+            (dst_param, IrType::SoaColPtr, Ownership::Owned),
+            (src_param, IrType::SoaColPtr, Ownership::Borrowed),
+        ];
+        for (name, _l, lt) in &cap_locals {
+            let p = hfb.new_local(*lt);
+            hfb.bind_var(name.clone(), p);
+            // Captures are read-only inside the outlined loop: borrow them so the caller
+            // keeps ownership and no `RcDec` is emitted for them at loop exit.
+            params.push((p, *lt, Ownership::Borrowed));
+        }
+
+        let idx = hfb.new_local(IrType::I64);
+        let zero = hfb.new_local(IrType::I64);
+        hfb.emit(IrInst::ConstI64 { dst: zero, val: 0 });
+        hfb.emit(IrInst::Copy { dst: idx, src: zero });
+
+        let cond_bb = hfb.new_block();
+        let body_bb = hfb.new_block();
+        let exit_bb = hfb.new_block();
+        hfb.terminate(Terminator::Jump { target: cond_bb });
+
+        hfb.cur_bb = cond_bb;
+        let cmp = hfb.new_local(IrType::Bool);
+        hfb.emit(IrInst::BinOp {
+            dst: cmp,
+            op: IrBinOp::Lt,
+            operand_ty: IrType::I64,
+            lhs: idx,
+            rhs: n_param,
+        });
+        hfb.terminate(Terminator::Branch {
+            cond: cmp,
+            then_bb: body_bb,
+            else_bb: exit_bb,
+        });
+
+        hfb.cur_bb = body_bb;
+        let dval = if dst_fty == IrType::Unit {
+            None
+        } else {
+            let l = hfb.new_local(dst_fty);
+            hfb.emit(IrInst::SoaColLoad {
+                dst: l,
+                ptr: dst_param,
+                index: idx,
+                elem_ty: dst_fty,
+            });
+            Some(l)
+        };
+        let sval = if src_fty == IrType::Unit {
+            None
+        } else {
+            let l = hfb.new_local(src_fty);
+            hfb.emit(IrInst::SoaColLoad {
+                dst: l,
+                ptr: src_param,
+                index: idx,
+                elem_ty: src_fty,
+            });
+            Some(l)
+        };
+        hfb.push_scope();
+        if let Some((pname, _)) = body.params.first()
+            && let Some(d) = dval
+        {
+            hfb.bind_var(pname.clone(), d);
+        }
+        if let Some((pname, _)) = body.params.get(1)
+            && let Some(s) = sval
+        {
+            hfb.bind_var(pname.clone(), s);
+        }
+        let res = hfb.lower_closure_block(&body.body);
+        hfb.pop_scope();
+        if dst_fty != IrType::Unit {
+            let v = res.unwrap_or_else(|| hfb.new_local(dst_fty));
+            hfb.emit(IrInst::SoaColStore {
+                ptr: dst_param,
+                index: idx,
+                val: v,
+                elem_ty: dst_fty,
+            });
+        }
+        let one = hfb.new_local(IrType::I64);
+        hfb.emit(IrInst::ConstI64 { dst: one, val: 1 });
+        let next = hfb.new_local(IrType::I64);
+        hfb.emit(IrInst::IndexAddNuw {
+            dst: next,
+            lhs: idx,
+            rhs: one,
+        });
+        hfb.emit(IrInst::Copy { dst: idx, src: next });
+        hfb.terminate(Terminator::Jump { target: cond_bb });
+
+        hfb.cur_bb = exit_bb;
+        hfb.terminate(Terminator::Return { value: None });
+
+        let locals = std::mem::take(&mut hfb.locals);
+        let blocks = std::mem::take(&mut hfb.blocks);
+        let hfn = IrFunction {
+            id: func_id,
+            name: format!("__gob_soa_mapcol_{}", func_id.0),
+            params,
+            ret_type: IrType::Unit,
+            locals,
+            blocks,
+            effects: FnEffectFlags::empty(),
+        };
+        self.module.extra_functions.push(hfn);
+
+        let capture_args: Vec<LocalId> = cap_locals.iter().map(|(_, l, _)| *l).collect();
+        let dst = self.new_local(IrType::SoaVecPtr);
+        self.emit(IrInst::SoaMapCol {
+            dst,
+            vec,
+            dst_col,
+            src_col,
+            func: func_id,
+            capture_args,
+        });
+        Some(dst)
     }
 
     fn lower_vec_update(
@@ -22972,6 +23291,9 @@ fn block_contains_return(block: &TypedBlock) -> bool {
 fn expr_contains_return(expr: &TypedExpr) -> bool {
     match &expr.kind {
         TypedExprKind::Return { .. } => true,
+        TypedExprKind::SoaColAccess { vec, .. } => expr_contains_return(vec),
+        // The lambda body is a separate scope: `return` there exits only the outlined loop fn.
+        TypedExprKind::SoaMapCol { vec, .. } => expr_contains_return(vec),
         TypedExprKind::IntLit(_)
         | TypedExprKind::FloatLit(_)
         | TypedExprKind::CharLit(_)
@@ -23250,6 +23572,10 @@ fn lambda_escapes_var(lam: &TypedLambda, name: &str) -> bool {
 fn expr_escapes_var(expr: &TypedExpr, name: &str) -> bool {
     match &expr.kind {
         TypedExprKind::Var(v) => v == name,
+        TypedExprKind::SoaColAccess { vec, .. } => expr_escapes_var(vec, name),
+        TypedExprKind::SoaMapCol { vec, body, .. } => {
+            expr_escapes_var(vec, name) || lambda_escapes_var(body, name)
+        }
         TypedExprKind::IntLit(_)
         | TypedExprKind::FloatLit(_)
         | TypedExprKind::CharLit(_)

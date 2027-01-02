@@ -75,6 +75,9 @@ pub enum RcKind {
     Grid,
     /// Compiled immutable `Regex` handle (`[rc, pad, payload, drop_fn]` on native, code `12`).
     Regex,
+    /// Structure-of-arrays vector `SoaVec[T]` (code `13`): `[rc(+0), len(+8), cap(+16), ncols(+24),
+    /// col_ptrs(+32), col_sizes(+32+8*ncols)]`; every column buffer is 32-byte aligned.
+    SoaVec,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -112,6 +115,10 @@ pub enum IrType {
     HeapPtr,
     /// Heap FBIP 2D flat row-major `Grid[T]`.
     GridPtr,
+    /// Heap FBIP structure-of-arrays `SoaVec[T]` (one 32-byte aligned buffer per flat POD field).
+    SoaVecPtr,
+    /// Raw 32-byte aligned pointer to a single `SoaVec[T]` column buffer (loop parameter type).
+    SoaColPtr,
     /// Heap FBIP dense `BitSet`.
     BitSetPtr,
     /// Static immortal trait dictionary pointer (`i32` offset in linear memory).
@@ -183,6 +190,7 @@ impl IrType {
             Self::StructPtr(_) | Self::EnumPtr(_) => Some(RcKind::Simple),
             Self::VecPtr | Self::HeapPtr => Some(RcKind::WithDataAt16),
             Self::GridPtr => Some(RcKind::Grid),
+            Self::SoaVecPtr => Some(RcKind::SoaVec),
             Self::DequePtr => Some(RcKind::WithDataAt20),
             Self::StringPtr | Self::BitSetPtr => Some(RcKind::WithDataAt12),
             Self::SortedMapPtr => Some(RcKind::SortedMap),
@@ -209,6 +217,7 @@ impl IrType {
             | Self::EnumScalar(_)
             | Self::InlineArray(_)
             | Self::DictPtr
+            | Self::SoaColPtr
             | Self::RawPtr
             | Self::OutBufPtr => None,
         }
@@ -237,6 +246,8 @@ impl IrType {
             | Self::SortedMapPtr
             | Self::HeapPtr
             | Self::GridPtr
+            | Self::SoaVecPtr
+            | Self::SoaColPtr
             | Self::BitSetPtr
             | Self::DictPtr
             | Self::EffectDictPtr
@@ -1181,6 +1192,84 @@ pub enum IrInst {
         y: LocalId,
         val: LocalId,
         elem_ty: IrType,
+    },
+
+    // ===== SoaVec[T] (Phase 1: flat POD, 32-byte aligned columns) =====
+    /// Allocates an empty `SoaVec[T]` header whose columns have the byte sizes of `struct_id`'s fields.
+    SoaNew {
+        dst: LocalId,
+        struct_id: StructId,
+    },
+    /// Allocates an empty `SoaVec[T]` with pre-allocated 32-byte aligned column buffers of
+    /// `cap` elements each (`len = 0`), avoiding repeated doubling reallocs during init.
+    SoaWithCapacity {
+        dst: LocalId,
+        struct_id: StructId,
+        cap: LocalId,
+    },
+    /// Reads the shared element count of a `SoaVec[T]`.
+    SoaLen {
+        dst: LocalId,
+        vec: LocalId,
+    },
+    /// FBIP push of one flat POD value (field values passed individually in declaration order).
+    SoaPush {
+        dst: LocalId,
+        vec: LocalId,
+        vals: Vec<LocalId>,
+    },
+    /// FBIP `swap_remove(idx)`; traps when `idx >= len`.
+    SoaSwapRemove {
+        dst: LocalId,
+        vec: LocalId,
+        index: LocalId,
+    },
+    /// Checked single-column read `s.field[idx]` (traps when out of bounds).
+    SoaColGet {
+        dst: LocalId,
+        vec: LocalId,
+        col: u32,
+        index: LocalId,
+        elem_ty: IrType,
+    },
+    /// FBIP checked single-column write `s.field.set(idx, val)`.
+    SoaColSet {
+        dst: LocalId,
+        vec: LocalId,
+        col: u32,
+        index: LocalId,
+        val: LocalId,
+        elem_ty: IrType,
+    },
+    /// FBIP vectorized column update: `s.<dst_col>[i] = f(s.<dst_col>[i], s.<src_col>[i], captures...)`
+    /// over `0..s.len()`, dispatched to the outlined `func` loop (hoisted length guard, unchecked body).
+    SoaMapCol {
+        dst: LocalId,
+        vec: LocalId,
+        dst_col: u32,
+        src_col: u32,
+        func: FuncId,
+        capture_args: Vec<LocalId>,
+    },
+    /// Unchecked scalar load from a raw 32-byte aligned column base pointer (outlined loop body only).
+    SoaColLoad {
+        dst: LocalId,
+        ptr: LocalId,
+        index: LocalId,
+        elem_ty: IrType,
+    },
+    /// Unchecked scalar store into a raw 32-byte aligned column base pointer (outlined loop body only).
+    SoaColStore {
+        ptr: LocalId,
+        index: LocalId,
+        val: LocalId,
+        elem_ty: IrType,
+    },
+    /// Induction-variable increment emitted as `add nuw i64` (outlined SoaVec loop body only).
+    IndexAddNuw {
+        dst: LocalId,
+        lhs: LocalId,
+        rhs: LocalId,
     },
 
     // ===== BitSet =====

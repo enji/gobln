@@ -236,6 +236,11 @@ pub fn eliminate_dead_code(module: &mut IrModule, keep_tests: bool) {
                             queue.push_back(*body_fn);
                         }
                     }
+                    IrInst::SoaMapCol { func, .. } => {
+                        if reachable.insert(*func) {
+                            queue.push_back(*func);
+                        }
+                    }
                     IrInst::FnMake { func, .. } | IrInst::ClosureMake { func, .. } => {
                         if reachable.insert(*func) {
                             queue.push_back(*func);
@@ -344,6 +349,11 @@ pub fn eliminate_dead_code(module: &mut IrModule, keep_tests: bool) {
                         }
                     }
                     IrInst::FnMake { func, .. } | IrInst::ClosureMake { func, .. } => {
+                        if let Some(&mapped) = id_remap.get(func) {
+                            *func = mapped;
+                        }
+                    }
+                    IrInst::SoaMapCol { func, .. } => {
                         if let Some(&mapped) = id_remap.get(func) {
                             *func = mapped;
                         }

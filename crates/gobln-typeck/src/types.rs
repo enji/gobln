@@ -83,6 +83,11 @@ pub enum Ty {
     Arena(Box<Ty>),
     Id(Box<Ty>),
     Grid(Box<Ty>),
+    /// Structure-of-arrays vector `SoaVec[T]`: one 32-byte aligned heap buffer per flat POD struct field.
+    SoaVec(Box<Ty>),
+    /// Compiler-internal handle to one column of a `SoaVec[T]` (`s.field`), only valid as a
+    /// transient expression for `s.field[i]` / `s.field.set(i, v)` / `soa::map_col(s, s.field, f)`.
+    SoaCol(TypeId, u32),
     NonEmpty(Box<Ty>),
     BitSet,
     Range(Box<Ty>),
@@ -294,6 +299,14 @@ impl Ty {
             Self::Arena(elem) => format!("Arena[{}]", elem.display(structs, enums)),
             Self::Id(elem) => format!("Id[{}]", elem.display(structs, enums)),
             Self::Grid(elem) => format!("Grid[{}]", elem.display(structs, enums)),
+            Self::SoaVec(elem) => format!("SoaVec[{}]", elem.display(structs, enums)),
+            Self::SoaCol(sid, fidx) => {
+                let base = structs
+                    .get(sid.0)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_else(|| format!("Struct#{}", sid.0));
+                format!("SoaCol[{base}#{fidx}]")
+            }
             Self::NonEmpty(elem) => format!("NonEmpty[{}]", elem.display(structs, enums)),
             Self::BitSet => "BitSet".to_string(),
             Self::Range(elem) => format!("Range[{}]", elem.display(structs, enums)),

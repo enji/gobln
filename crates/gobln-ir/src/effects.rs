@@ -322,6 +322,9 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
         | IrInst::ShowPrim { .. }
         | IrInst::FromStrPrim { .. }
         | IrInst::VecNew { .. }
+        | IrInst::SoaLen { .. }
+        | IrInst::SoaColLoad { .. }
+        | IrInst::IndexAddNuw { .. }
         | IrInst::VecWithCapacity { .. }
         | IrInst::VecRepeatByte { .. }
         | IrInst::VecFromElems { .. }
@@ -440,7 +443,14 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
         | IrInst::VecSwap { .. }
         | IrInst::SliceFromVec { .. }
         | IrInst::SliceFromSlice { .. }
-        | IrInst::GridSet { .. } => t.union(a),
+        | IrInst::GridSet { .. }
+        | IrInst::SoaNew { .. }
+        | IrInst::SoaWithCapacity { .. }
+        | IrInst::SoaPush { .. }
+        | IrInst::SoaSwapRemove { .. }
+        | IrInst::SoaColGet { .. }
+        | IrInst::SoaColSet { .. }
+        | IrInst::SoaMapCol { .. } => t.union(a),
 
         // Assertions and explicit contract traps
         IrInst::Assert { .. } | IrInst::ContractTrap { .. } => t,
@@ -448,6 +458,7 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
         // In-place mutations / RC ops
         IrInst::VecDataPtr { .. } | IrInst::VecGetUnchecked { .. } => FnEffectFlags::empty(),
         IrInst::VecSetUnchecked { .. } => e,
+        IrInst::SoaColStore { .. } => e,
         IrInst::StructSetInPlace { .. }
         | IrInst::SliceViewSet { .. }
         | IrInst::VecDropElems { .. }
@@ -1084,6 +1095,60 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
             f(dst, true);
         }
 
+        IrInst::SoaNew { dst, .. } => f(dst, true),
+        IrInst::SoaWithCapacity { dst, cap, .. } => {
+            f(cap, false);
+            f(dst, true);
+        }
+        IrInst::SoaLen { dst, vec } => {
+            f(vec, false);
+            f(dst, true);
+        }
+        IrInst::SoaPush { dst, vec, vals } => {
+            f(vec, false);
+            for v in vals.iter_mut() {
+                f(v, false);
+            }
+            f(dst, true);
+        }
+        IrInst::SoaSwapRemove { dst, vec, index } => {
+            f(vec, false);
+            f(index, false);
+            f(dst, true);
+        }
+        IrInst::SoaColGet { dst, vec, index, .. } => {
+            f(vec, false);
+            f(index, false);
+            f(dst, true);
+        }
+        IrInst::SoaColSet { dst, vec, index, val, .. } => {
+            f(vec, false);
+            f(index, false);
+            f(val, false);
+            f(dst, true);
+        }
+        IrInst::SoaMapCol { dst, vec, capture_args, .. } => {
+            f(vec, false);
+            for a in capture_args.iter_mut() {
+                f(a, false);
+            }
+            f(dst, true);
+        }
+        IrInst::SoaColLoad { dst, ptr, index, .. } => {
+            f(ptr, false);
+            f(index, false);
+            f(dst, true);
+        }
+        IrInst::SoaColStore { ptr, index, val, .. } => {
+            f(ptr, false);
+            f(index, false);
+            f(val, false);
+        }
+        IrInst::IndexAddNuw { dst, lhs, rhs } => {
+            f(lhs, false);
+            f(rhs, false);
+            f(dst, true);
+        }
         IrInst::GridSet {
             dst,
             grid: a,

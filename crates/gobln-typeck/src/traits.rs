@@ -728,6 +728,7 @@ impl<'a> TypeChecker<'a> {
             Ty::SortedMap(_, _) => intrinsic1(IntrinsicOp::SortedMapLen, expr, Ty::Usize, span),
             Ty::Heap(_) => intrinsic1(IntrinsicOp::HeapLen, expr, Ty::Usize, span),
             Ty::Arena(_) => intrinsic1(IntrinsicOp::ArenaLen, expr, Ty::Usize, span),
+            Ty::SoaVec(_) => intrinsic1(IntrinsicOp::SoaLen, expr, Ty::Usize, span),
             Ty::NonEmpty(_) => intrinsic1(IntrinsicOp::NonEmptyLen, expr, Ty::Usize, span),
             Ty::BitSet => intrinsic1(IntrinsicOp::BitSetLen, expr, Ty::Usize, span),
             Ty::Grid(_) => {
@@ -5899,6 +5900,7 @@ pub(crate) fn substitute_ty(ty: &Ty, map: &std::collections::HashMap<String, Ty>
         Ty::Arena(t) => Ty::Arena(Box::new(substitute_ty(t, map))),
         Ty::Id(t) => Ty::Id(Box::new(substitute_ty(t, map))),
         Ty::Grid(t) => Ty::Grid(Box::new(substitute_ty(t, map))),
+        Ty::SoaVec(t) => Ty::SoaVec(Box::new(substitute_ty(t, map))),
         Ty::NonEmpty(t) => Ty::NonEmpty(Box::new(substitute_ty(t, map))),
         Ty::Range(t) => Ty::Range(Box::new(substitute_ty(t, map))),
         Ty::RangeFrom(t) => Ty::RangeFrom(Box::new(substitute_ty(t, map))),
