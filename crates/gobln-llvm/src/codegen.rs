@@ -1005,6 +1005,19 @@ declare i64 @gob_hob_wake(ptr, ptr)
     {
       return false;
     }
+    // Bail out to `emit_function` when any body instruction can split the basic block
+    // (e.g., checked unsigned arithmetic or integer div/rem), which would invalidate the
+    // single-block predecessor label assumed by the header `phi`.
+    let splits_block = body.insts.iter().any(|i| match i {
+      IrInst::BinOp { op, operand_ty, .. } => {
+        (operand_ty.is_unsigned_int() && matches!(op, IrBinOp::Add | IrBinOp::Sub | IrBinOp::Mul))
+          || matches!(op, IrBinOp::Div | IrBinOp::Rem)
+      }
+      _ => false,
+    });
+    if splits_block {
+      return false;
+    }
 
     let sym = self.fn_sym(ir_fn.id);
     let ret_ty = llvm_ty(ir_fn.ret_type).to_string();
@@ -6271,6 +6284,15 @@ declare i64 @gob_hob_wake(ptr, ptr)
           let _ = writeln!(self.out, "  {raw} = load i32, ptr {ep}, align 4");
           let _ = writeln!(self.out, "  {val} = icmp ne i32 {raw}, 0");
           self.store_local(ir_fn, *dst, &val);
+        } else if *is_vec_buf && *elem_ty == IrType::U16 {
+          // `Vec[u16]` stores 4-byte `i32` slots (not `i16`).
+          let ep = self.tmp();
+          let raw = self.tmp();
+          let val = self.tmp();
+          let _ = writeln!(self.out, "  {ep} = getelementptr i32, ptr {bp}, i64 {ix}");
+          let _ = writeln!(self.out, "  {raw} = load i32, ptr {ep}, align 4");
+          let _ = writeln!(self.out, "  {val} = trunc i32 {raw} to i16");
+          self.store_local(ir_fn, *dst, &val);
         } else {
           let lt = llvm_ty(*elem_ty);
           let al = native_align(*elem_ty);
@@ -6297,6 +6319,13 @@ declare i64 @gob_hob_wake(ptr, ptr)
           let v32 = self.tmp();
           let _ = writeln!(self.out, "  {ep} = getelementptr i32, ptr {bp}, i64 {ix}");
           let _ = writeln!(self.out, "  {v32} = zext i1 {vv} to i32");
+          let _ = writeln!(self.out, "  store i32 {v32}, ptr {ep}, align 4");
+        } else if *is_vec_buf && *elem_ty == IrType::U16 {
+          // `Vec[u16]` stores 4-byte `i32` slots (not `i16`).
+          let ep = self.tmp();
+          let v32 = self.tmp();
+          let _ = writeln!(self.out, "  {ep} = getelementptr i32, ptr {bp}, i64 {ix}");
+          let _ = writeln!(self.out, "  {v32} = zext i16 {vv} to i32");
           let _ = writeln!(self.out, "  store i32 {v32}, ptr {ep}, align 4");
         } else {
           let lt = llvm_ty(*elem_ty);

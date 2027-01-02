@@ -8521,6 +8521,15 @@ impl<'a> TypeChecker<'a> {
       if matches!(arg0_ty, Ty::SoaCol(_, _) | Ty::FusedStream(_)) {
         return Some(self.check_soa_stream_sum(args, span));
       }
+      if let Ty::Vec(elem) = &arg0_ty
+        && !matches!(probe.kind, TypedExprKind::Traversal(_))
+        && matches!(
+          self.resolve_ty(elem),
+          Ty::I32 | Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::Usize | Ty::F32 | Ty::F64
+        )
+      {
+        return Some(self.check_soa_stream_sum(args, span));
+      }
       if Self::is_multi_arg_zip_or_i64_range_stream(&args[0], &arg0_ty)
         && let Some(stream) = self.try_check_fused_stream_expr(&args[0])
       {
@@ -13598,7 +13607,7 @@ impl<'a> TypeChecker<'a> {
           return Some(err(
             self,
             format!(
-              "`write_vec` supports only flat-POD scalar `Vec[T]` elements (`i32`, `i64`, `f32`, `f64`, `bool`), found `Vec[{}]`",
+              "`write_vec` supports only flat-POD scalar `Vec[T]` elements (`i32`, `i64`, `u8`..`u64`, `usize`, `f32`, `f64`, `bool`), found `Vec[{}]`",
               self.ty_str(&dst_elem_ty)
             ),
           ));
@@ -13728,7 +13737,10 @@ impl<'a> TypeChecker<'a> {
   }
 
   fn is_fused_vec_pod_ty(ty: &Ty) -> bool {
-    matches!(ty, Ty::I32 | Ty::I64 | Ty::F32 | Ty::F64 | Ty::Bool)
+    matches!(
+      ty,
+      Ty::I32 | Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::Usize | Ty::F32 | Ty::F64 | Ty::Bool
+    )
   }
 
   fn split_ufcs_call(expr: &Expr) -> Option<(&str, Vec<&Expr>)> {
@@ -13793,7 +13805,7 @@ impl<'a> TypeChecker<'a> {
           Ok(et)
         } else {
           Err(format!(
-            "fused stream supports only flat-POD scalar `Vec[T]` elements (`i32`, `i64`, `f32`, `f64`, `bool`), found `Vec[{}]`",
+            "fused stream supports only flat-POD scalar `Vec[T]` elements (`i32`, `i64`, `u8`..`u64`, `usize`, `f32`, `f64`, `bool`), found `Vec[{}]`",
             self.ty_str(&et)
           ))
         }
@@ -14431,15 +14443,32 @@ impl<'a> TypeChecker<'a> {
         }
         cols.into_iter().next().unwrap()
       }
-      Ty::Vec(elem) if reassoc => {
+      Ty::Vec(elem) => {
         let et = self.resolve_ty(&elem);
-        if matches!(et, Ty::F32 | Ty::F64) {
+        if reassoc {
+          if matches!(et, Ty::F32 | Ty::F64) {
+            et
+          } else {
+            self.diagnostics.push(self.diag(
+              E0208_INVALID_OPERATION,
+              format!(
+                "`.sum_reassoc()` supports only `f32` or `f64` streams, found `Vec[{}]`",
+                self.ty_str(&et)
+              ),
+              stream.span,
+            ));
+            return self.err_expr(span);
+          }
+        } else if matches!(
+          et,
+          Ty::I32 | Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::Usize | Ty::F32 | Ty::F64
+        ) {
           et
         } else {
           self.diagnostics.push(self.diag(
             E0208_INVALID_OPERATION,
             format!(
-              "`.sum_reassoc()` supports only `f32` or `f64` streams, found `Vec[{}]`",
+              "`Vec` stream `.sum()` supports numeric scalar elements (`i32`, `i64`, `u8`..`u64`, `usize`, `f32`, `f64`), found `Vec[{}]`",
               self.ty_str(&et)
             ),
             stream.span,
@@ -14473,13 +14502,13 @@ impl<'a> TypeChecker<'a> {
       }
     } else {
       match elem_ty {
-        Ty::I32 | Ty::I64 | Ty::Usize => TypedExprKind::IntLit(0),
+        Ty::I32 | Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::Usize => TypedExprKind::IntLit(0),
         Ty::F32 | Ty::F64 => TypedExprKind::FloatLit(0.0),
         other => {
           self.diagnostics.push(self.diag(
             E0208_INVALID_OPERATION,
             format!(
-              "`SoaVec` stream `.sum()` supports numeric scalar columns (`i32`, `i64`, `usize`, `f32`, `f64`), found `{}`",
+              "`SoaVec` stream `.sum()` supports numeric scalar columns (`i32`, `i64`, `u8`..`u64`, `usize`, `f32`, `f64`), found `{}`",
               self.ty_str(&other)
             ),
             span,

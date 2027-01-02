@@ -209,7 +209,19 @@ fn build_stream_op<'a>(
     _ => {
       if let Ty::Vec(elem) = &expr.ty {
         let elem_ty = builder.lower_ty(elem);
-        if matches!(elem_ty, IrType::I32 | IrType::I64 | IrType::F32 | IrType::F64 | IrType::Bool) {
+        if matches!(
+          elem_ty,
+          IrType::I32
+            | IrType::I64
+            | IrType::U8
+            | IrType::U16
+            | IrType::U32
+            | IrType::U64
+            | IrType::Usize
+            | IrType::F32
+            | IrType::F64
+            | IrType::Bool
+        ) {
           let vec_local = resolve_vec_local(builder, expr, vec_locals)?;
           return Some(StreamOp::Source(StreamSource::VecBuf { vec: vec_local, elem_ty }));
         }

@@ -454,3 +454,98 @@ fn main() with(Console) {
   assert_eq!(run_native("wasm_rng_native", src), expected);
   assert_eq!(run_wasi("wasm_rng_wasi", src), expected);
 }
+
+#[test]
+fn bare_vec_sum_routes_to_strict_soa_fused_fold_and_matches_wasm() {
+  let src = r#"
+fn sum_i32(v: Vec[i32]) -> i32 { v.sum() }
+fn sum_i64(v: Vec[i64]) -> i64 { v.sum() }
+fn sum_f32(v: Vec[f32]) -> f32 { v.sum() }
+fn sum_f64(v: Vec[f64]) -> f64 { v.sum() }
+fn sum_u8(v: Vec[u8]) -> u8 { v.sum() }
+fn sum_u16(v: Vec[u16]) -> u16 { v.sum() }
+fn sum_u32(v: Vec[u32]) -> u32 { v.sum() }
+fn sum_u64(v: Vec[u64]) -> u64 { v.sum() }
+fn sum_usize(v: Vec[usize]) -> usize { v.sum() }
+fn bump_u16(v: Vec[u16]) -> Vec[u16] { v.map(|x| x + 1u16).write_vec(v) }
+
+fn main() with(Console) {
+  let vi32: Vec[i32] = [-2i32, 5i32, 7i32];
+  let vi64: Vec[i64] = [10i64, -3i64, 8i64];
+  let vf32: Vec[f32] = [1.5f32, 2.25f32, -0.75f32];
+  let vf64: Vec[f64] = [1.25f64, 2.5f64, -0.25f64];
+  let vu8: Vec[u8] = [1u8, 2u8, 200u8];
+  let vu16: Vec[u16] = [300u16, 400u16, 500u16];
+  let vu32: Vec[u32] = [1000u32, 2000u32, 3000u32];
+  let vu64: Vec[u64] = [10000u64, 20000u64, 30000u64];
+  let vusize: Vec[usize] = [11usize, 22usize, 33usize];
+
+  let ei32: Vec[i32] = [];
+  let ei64: Vec[i64] = [];
+  let ef32: Vec[f32] = [];
+  let ef64: Vec[f64] = [];
+  let eu8: Vec[u8] = [];
+  let eu16: Vec[u16] = [];
+  let eu32: Vec[u32] = [];
+  let eu64: Vec[u64] = [];
+  let eusize: Vec[usize] = [];
+
+  let bu16 = bump_u16(vu16);
+  println("{sum_i32(vi32)} {sum_i64(vi64)} {sum_f32(vf32)} {sum_f64(vf64)} {sum_u8(vu8)} {sum_u16(vu16)} {sum_u32(vu32)} {sum_u64(vu64)} {sum_usize(vusize)} | {sum_i32(ei32)} {sum_i64(ei64)} {sum_f32(ef32)} {sum_f64(ef64)} {sum_u8(eu8)} {sum_u16(eu16)} {sum_u32(eu32)} {sum_u64(eu64)} {sum_usize(eusize)} | {bu16[0]} {bu16[1]} {bu16[2]}");
+}
+"#;
+  let ast = parse_source("bare_vec_sum.gob", src).expect("parse ok");
+  let typed = check_program("bare_vec_sum.gob", src, &ast).expect("typeck ok");
+  let ir = lower_program(&typed);
+  let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  let fused_count = raw_ll.matches("define internal fastcc").count();
+  let fold_defs: Vec<&str> = raw_ll
+    .split("define ")
+    .filter(|chunk| chunk.lines().next().is_some_and(|sig| sig.contains("__gob_soa_fused_fold_")))
+    .collect();
+  assert!(
+    fold_defs.len() >= 9,
+    "expected all 9 bare vec.sum() calls to emit __gob_soa_fused_fold_ (got {}, internal fastcc={fused_count})",
+    fold_defs.len()
+  );
+  for def in &fold_defs {
+    assert!(
+      !def.contains(" reassoc "),
+      "bare vec.sum() must stay strict IEEE 754 without `reassoc`:\n{def}"
+    );
+  }
+  assert!(
+    raw_ll.contains("getelementptr i32, ptr") && raw_ll.contains("trunc i32") && raw_ll.contains("zext i16"),
+    "expected 4-byte i32 slot lowering for Vec[u16] SoaColLoad/Store"
+  );
+  let _ = gobln::emit_wasm(&ir);
+
+  let expected = "10 15 3.0 3.5 203 1200 6000 60000 66 | 0 0 0.0 0.0 0 0 0 0 0 | 301 401 501";
+  assert_eq!(run_native("bare_vec_sum_native", src), expected);
+  assert_eq!(run_wasi("bare_vec_sum_wasi", src), expected);
+}
+
+#[test]
+fn bare_vec_sum_non_numeric_preserves_e0303() {
+  for src in [
+    r#"
+fn main() with(Console) {
+  let vs: Vec[String] = ["a", "b"];
+  println("{vs.sum()}");
+}
+"#,
+    r#"
+fn main() with(Console) {
+  let vb: Vec[bool] = [true, false];
+  println("{vb.sum()}");
+}
+"#,
+  ] {
+    let ast = parse_source("vec_sum_err.gob", src).expect("parse ok");
+    let errs = check_program("vec_sum_err.gob", src, &ast).expect_err("expected E0303");
+    assert!(
+      errs.iter().any(|d| d.error_code == "E0303_UNSATISFIED_TRAIT_BOUND"),
+      "expected E0303_UNSATISFIED_TRAIT_BOUND for:\n{src}\ngot: {errs:?}"
+    );
+  }
+}
