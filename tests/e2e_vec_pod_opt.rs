@@ -178,7 +178,7 @@ fn main() with(Console, Ffi) {{
 #[test]
 fn nbody_partial_vec_set_fields_and_bounds_elision() {
   let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-  let path = manifest_dir.join("bench/gob/nbody.gob");
+  let path = manifest_dir.join("bench/nbody/gob.gob");
   let src = fs::read_to_string(&path).expect("read nbody.gob");
   let ast = parse_source("nbody.gob", &src).expect("parse nbody");
   let typed = check_program("nbody.gob", &src, &ast).expect("typeck nbody");
@@ -569,7 +569,7 @@ fn swap_reverse_and_reassigned_index_invalidate_origins() {
 #[test]
 fn nbody_hoists_vec_ensure_unique_to_outer_preheader() {
   let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-  let path = manifest_dir.join("bench/gob/nbody.gob");
+  let path = manifest_dir.join("bench/nbody/gob.gob");
   let src = fs::read_to_string(&path).expect("read nbody.gob");
   let ast = parse_source("nbody.gob", &src).expect("parse nbody");
   let typed = check_program("nbody.gob", &src, &ast).expect("typeck nbody");
@@ -1208,7 +1208,7 @@ fn run_all() with(Console) {
 #[test]
 fn wasm_nbody_caches_data_ptr_and_row_ptr_with_zero_br_table() {
   let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-  let path = manifest_dir.join("bench/gob/nbody.gob");
+  let path = manifest_dir.join("bench/nbody/gob.gob");
   let src = fs::read_to_string(&path).expect("read nbody.gob");
   let ast = parse_source("nbody.gob", &src).expect("parse nbody");
   let typed = check_program("nbody.gob", &src, &ast).expect("typeck nbody");
@@ -1368,7 +1368,7 @@ fn run_all() with(Console) {
 #[test]
 fn llvm_emits_target_header_tbaa_and_inlines_vec_len_zero_warnings() {
   let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-  let path = manifest_dir.join("bench/gob/nbody.gob");
+  let path = manifest_dir.join("bench/nbody/gob.gob");
   let src = fs::read_to_string(&path).expect("read nbody.gob");
   let ast = parse_source("nbody.gob", &src).expect("parse nbody");
   let typed = check_program("nbody.gob", &src, &ast).expect("typeck nbody");

@@ -173,7 +173,7 @@ fn emit_llvm_text(name: &str, src: &str) -> String {
 fn llvm_ir_specializes_scalar_vec_and_preserves_rc_and_pod_paths() {
   // 1. Positive: `sieve.gob` post-opt LLVM IR has packed `i8` GEP + `store i8 0` (`align 1`),
   //    `load i8` + `zext`, zero metadata switch, zero `icmp eq ..., 8`, zero `mul` element offset.
-  let sieve_src = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench").join("gob").join("sieve.gob"))
+  let sieve_src = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench").join("sieve").join("gob.gob"))
     .expect("read sieve.gob");
   let sieve_ll = emit_llvm_text("sieve.gob", &sieve_src);
   assert!(
@@ -255,7 +255,7 @@ fn update(xs: Vec[Point], i: usize, p: Point) -> Vec[Point] {
 #[test]
 fn wasm_emits_inline_scalar_vec_set_with_single_bounds_check_and_keeps_rc_slow() {
   // Check `sieve.wasm` via `wasm-tools print` when available; always validate via Wasmtime compile.
-  let sieve_src = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench").join("gob").join("sieve.gob"))
+  let sieve_src = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench").join("sieve").join("gob.gob"))
     .expect("read sieve.gob");
   let ast = parse_source("sieve.gob", &sieve_src).expect("parse ok");
   let typed = check_program("sieve.gob", &sieve_src, &ast).expect("typecheck ok");

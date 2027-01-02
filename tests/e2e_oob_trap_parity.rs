@@ -142,7 +142,7 @@ fn oob_vec_and_inline_array_trap_on_both_wasi_and_native() {
 
 #[test]
 fn vec_get_raw_emits_tbaa_vec_len_and_non_trapping_paths_zero_leaks() {
-  let sieve_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench/gob/sieve.gob");
+  let sieve_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench/sieve/gob.gob");
   let sieve_src = fs::read_to_string(&sieve_path).expect("read sieve.gob");
   let ast = parse_source("sieve.gob", &sieve_src).expect("parse sieve");
   let typed = check_program("sieve.gob", &sieve_src, &ast).expect("typecheck sieve");

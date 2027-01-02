@@ -747,7 +747,7 @@ fn ir_step_by_true_stride_for_ranges_and_countdown_fallback() {
   );
 
   // Eligible dynamic `sieve.gob` inner loop: true stride (`Ult` check, no countdown `Sub Usize`).
-  let sieve_src = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench").join("gob").join("sieve.gob"))
+  let sieve_src = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench").join("sieve").join("gob.gob"))
     .expect("read sieve.gob");
   let sieve_ir = lower_dump("sieve.gob", &sieve_src);
   let sieve_f = find_fn(&sieve_ir, "main");

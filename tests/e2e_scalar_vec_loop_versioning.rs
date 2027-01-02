@@ -211,7 +211,7 @@ fn count_ir_ops(ir: &gobln::IrModule) -> (usize, usize, usize) {
 
 #[test]
 fn tbaa_and_versioning_in_sieve_and_fannkuch_and_negative_cases() {
-  let sieve_src = fs::read_to_string("bench/gob/sieve.gob").expect("read sieve.gob");
+  let sieve_src = fs::read_to_string("bench/sieve/gob.gob").expect("read sieve.gob");
   let (sieve_ir, sieve_ll) = lower_and_opt_llvm(&sieve_src);
   let (dp, get_u, set_u) = count_ir_ops(&sieve_ir);
   assert_eq!(dp, 2, "sieve should version counting + marking loops");
@@ -231,7 +231,7 @@ fn tbaa_and_versioning_in_sieve_and_fannkuch_and_negative_cases() {
     "sieve fast store is packed i8 with TBAA"
   );
 
-  let fk_src = fs::read_to_string("bench/gob/fannkuch_redux.gob").expect("read fannkuch");
+  let fk_src = fs::read_to_string("bench/fannkuch_redux/gob.gob").expect("read fannkuch");
   let (fk_ir, fk_ll) = lower_and_opt_llvm(&fk_src);
   let (fk_dp, fk_get, fk_set) = count_ir_ops(&fk_ir);
   assert_eq!(fk_dp, 6, "fannkuch should version all 5 inner loops (6 VecDataPtr)");
@@ -539,7 +539,7 @@ fn main() with(Console) {
   assert_eq!(s.live_allocs, 0, "scaled sieve leaks == 0");
   assert_eq!(s.stdout, "1229\n");
 
-  let fk_scaled = fs::read_to_string("bench/gob/fannkuch_redux.gob")
+  let fk_scaled = fs::read_to_string("bench/fannkuch_redux/gob.gob")
     .expect("read fannkuch")
     .replace("const N: usize = 10;", "const N: usize = 7;");
   let fk = run_wasm_telemetry(&fk_scaled);
@@ -553,7 +553,7 @@ fn main() with(Console) {
 fn target2_forward_copy_vec_reads_elides_rc_and_keeps_negative_cases_sound() {
   // 1. Verify ZERO RcInc/RcDec inside count_flips (bb10/bb11) and next_perm (bb4),
   //    and ZERO call $__rt_rc_dec in either Wasm function.
-  let fk_src = fs::read_to_string("bench/gob/fannkuch_redux.gob").expect("read fannkuch");
+  let fk_src = fs::read_to_string("bench/fannkuch_redux/gob.gob").expect("read fannkuch");
   let (fk_ir, _) = lower_and_opt_llvm(&fk_src);
   for fname in ["count_flips", "next_perm"] {
     let f = fk_ir.functions.iter().find(|f| f.name == fname).unwrap_or_else(|| panic!("missing fn {fname}"));
@@ -630,7 +630,7 @@ fn main() with(Console) {
 #[test]
 fn range_interval_versioning_guards_and_trap_preservation() {
   // 1. spectral_norm: IR/WAT proof + strict IEEE FP (zero `fadd reassoc`) + dual-backend parity.
-  let sn_src = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench/gob/spectral_norm.gob"))
+  let sn_src = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench/spectral_norm/gob.gob"))
     .expect("read spectral_norm.gob");
   let (sn_ir, sn_ll) = lower_and_opt_llvm(&sn_src);
   assert!(

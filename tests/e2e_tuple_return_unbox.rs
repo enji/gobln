@@ -609,7 +609,7 @@ fn run_all() with(Console, Diverge) {
   }
 
   // Verify fannkuch_redux next_perm is unboxed end-to-end (IR, LLVM, zero alloc/free).
-  let fk_src = fs::read_to_string("bench/gob/fannkuch_redux.gob").expect("read fannkuch");
+  let fk_src = fs::read_to_string("bench/fannkuch_redux/gob.gob").expect("read fannkuch");
   let fk_ast = parse_source("fannkuch_redux.gob", &fk_src).expect("parse ok");
   let fk_typed = check_program("fannkuch_redux.gob", &fk_src, &fk_ast).expect("typeck ok");
   let fk_ir = gobln::lower_program(&fk_typed);

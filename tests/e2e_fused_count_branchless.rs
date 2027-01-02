@@ -119,7 +119,7 @@ fn run_wasm_and_get_live_allocs(name: &str, src: &str) -> i32 {
 
 #[test]
 fn sieve_count_is_branchless_vectorized_and_dynamic_full_range_stays_checked() {
-  let sieve_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench/gob/sieve.gob");
+  let sieve_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench/sieve/gob.gob");
   let sieve_src = fs::read_to_string(&sieve_path).expect("read sieve.gob");
   let ast = parse_source("sieve.gob", &sieve_src).expect("parse sieve");
   let typed = check_program("sieve.gob", &sieve_src, &ast).expect("typecheck sieve");

@@ -520,7 +520,7 @@ fn run_all() with(Console) {
 #[test]
 fn nbody_fused_ir_zero_hot_loop_allocs_and_zero_br_table() {
   let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-  let path = manifest_dir.join("bench/gob/nbody.gob");
+  let path = manifest_dir.join("bench/nbody/gob.gob");
   let src = fs::read_to_string(&path).expect("read nbody.gob");
   let ast = parse_source("nbody.gob", &src).expect("parse nbody");
   let typed = check_program("nbody.gob", &src, &ast).expect("typeck nbody");
