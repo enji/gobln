@@ -42,7 +42,11 @@ pub enum EmitMode {
 }
 
 pub fn emit_llvm_ir(ir: &IrModule, mode: EmitMode) -> String {
-  let mut emitter = LlvmEmitter::new(ir, mode);
+  emit_llvm_ir_with_cpu(ir, mode, None)
+}
+
+pub fn emit_llvm_ir_with_cpu(ir: &IrModule, mode: EmitMode, target_cpu: Option<&str>) -> String {
+  let mut emitter = LlvmEmitter::new(ir, mode, target_cpu);
   emitter.emit()
 }
 
@@ -56,6 +60,56 @@ fn is_x86_64_target() -> bool {
         .map(|t| t.trim_matches('"').starts_with("x86_64"))
     })
     .unwrap_or(false)
+}
+
+/// Returns `true` only when targeting `x86_64` with both AVX and FMA confirmed enabled.
+/// Conservatively returns `false` for `None`, baseline `x86-64`, AVX-only CPUs (e.g.
+/// `sandybridge`/`ivybridge`), non-`x86_64` targets, and unknown CPU names.
+fn has_x86_64_avx_fma(target_cpu: Option<&str>) -> bool {
+  if !is_x86_64_target() {
+    return false;
+  }
+  match target_cpu {
+    None => false,
+    Some("native") => {
+      #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+      {
+        std::arch::is_x86_feature_detected!("avx") && std::arch::is_x86_feature_detected!("fma")
+      }
+      #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+      {
+        false
+      }
+    }
+    Some(cpu) => matches!(
+      cpu,
+      "x86-64-v3"
+        | "x86-64-v4"
+        | "haswell"
+        | "broadwell"
+        | "skylake"
+        | "skylake-avx512"
+        | "cascadelake"
+        | "cooperlake"
+        | "icelake-client"
+        | "icelake-server"
+        | "tigerlake"
+        | "rocketlake"
+        | "alderlake"
+        | "raptorlake"
+        | "sapphirerapids"
+        | "emeraldrapids"
+        | "graniterapids"
+        | "meteorlake"
+        | "arrowlake"
+        | "lunarlake"
+        | "znver1"
+        | "znver2"
+        | "znver3"
+        | "znver4"
+        | "znver5"
+    ),
+  }
 }
 
 struct LlvmEmitter<'a> {
@@ -98,10 +152,14 @@ struct LlvmEmitter<'a> {
   alias_meta_defs: String,
   /// Maps `(func_id, domain_id, col)` -> `(scope_list_meta_id, noalias_list_meta_id)`.
   soa_alias_list_cache: HashMap<(FuncId, u32, u32), (u32, u32)>,
+  /// Whether `x86_64` AVX+FMA `f32x8::rsqrt_approx` (`var_a`) is enabled for this emit.
+  use_avx_fma_rsqrt_256: bool,
+  /// Set when `@llvm.x86.avx.rsqrt.ps.256` is actually emitted so baseline IR stays clean.
+  emitted_avx_rsqrt_256: bool,
 }
 
 impl<'a> LlvmEmitter<'a> {
-  fn new(ir: &'a IrModule, mode: EmitMode) -> Self {
+  fn new(ir: &'a IrModule, mode: EmitMode, target_cpu: Option<&str>) -> Self {
     let layouts = NativeLayouts::compute(ir);
     let mut thunks = Vec::new();
     let mut thunk_names = HashMap::new();
@@ -235,6 +293,8 @@ impl<'a> LlvmEmitter<'a> {
       next_meta_id: 20,
       alias_meta_defs: String::new(),
       soa_alias_list_cache: HashMap::new(),
+      use_avx_fma_rsqrt_256: has_x86_64_avx_fma(target_cpu),
+      emitted_avx_rsqrt_256: false,
     }
   }
 
@@ -313,6 +373,12 @@ impl<'a> LlvmEmitter<'a> {
       self.emit_async1_wrapper(fid);
     }
     self.emit_c_main();
+    if self.emitted_avx_rsqrt_256 {
+      self.out.push_str(
+        "declare <8 x float> @llvm.x86.avx.rsqrt.ps.256(<8 x float>) nounwind willreturn memory(none)\n\
+         declare <8 x float> @llvm.fma.v8f32(<8 x float>, <8 x float>, <8 x float>) nounwind willreturn memory(none)\n",
+      );
+    }
     self.out.push_str(TBAA_METADATA_DEFS);
     self.out.push_str(&self.alias_meta_defs);
 
@@ -6616,27 +6682,55 @@ declare i64 @gob_hob_wake(ptr, ptr)
           IrType::F64x2 => ("<2 x double>", "double", "v2f64", 2),
           _ => unreachable!("unexpected SIMD type in SimdUnOp: {ty:?}"),
         };
-        let sq = self.tmp();
-        let _ = writeln!(self.out, "  {sq} = call {vt} @llvm.sqrt.{suf}({vt} {vv})");
         match op {
           gobln_ir::SimdUnOpKind::Sqrt => {
+            let sq = self.tmp();
+            let _ = writeln!(self.out, "  {sq} = call {vt} @llvm.sqrt.{suf}({vt} {vv})");
             self.store_local(ir_fn, *dst, &sq);
           }
           gobln_ir::SimdUnOpKind::RsqrtApprox => {
-            let one0 = self.tmp();
-            let ones = self.tmp();
-            let t = self.tmp();
-            let _ = writeln!(self.out, "  {one0} = insertelement {vt} poison, {elt} 1.0, i32 0");
-            let _ = writeln!(
-              self.out,
-              "  {ones} = shufflevector {vt} {one0}, {vt} poison, <{n} x i32> zeroinitializer"
-            );
-            if matches!(*ty, IrType::F32x4 | IrType::F32x8) && is_x86_64_target() {
-              let _ = writeln!(self.out, "  {t} = fdiv arcp afn {vt} {ones}, {sq}");
+            if *ty == IrType::F32x8 && self.use_avx_fma_rsqrt_256 {
+              // AVX+FMA `var_a`: @llvm.x86.avx.rsqrt.ps.256 + 1 FMA-fused Newton-Raphson step.
+              // Note: for `x == 0.0`, `vrsqrtps(0.0) = +Inf` so NR1 produces `NaN`; callers that
+              // guard `r2 > eps` mask non-positive/NaN lanes to `+0.0`.
+              self.emitted_avx_rsqrt_256 = true;
+              let y0 = self.tmp();
+              let y2 = self.tmp();
+              let ny2 = self.tmp();
+              let s = self.tmp();
+              let h = self.tmp();
+              let t = self.tmp();
+              let _ = writeln!(
+                self.out,
+                "  {y0} = call <8 x float> @llvm.x86.avx.rsqrt.ps.256(<8 x float> {vv})"
+              );
+              let _ = writeln!(self.out, "  {y2} = fmul <8 x float> {y0}, {y0}");
+              let _ = writeln!(self.out, "  {ny2} = fneg <8 x float> {y2}");
+              let _ = writeln!(
+                self.out,
+                "  {s} = call <8 x float> @llvm.fma.v8f32(<8 x float> {ny2}, <8 x float> {vv}, <8 x float> splat (float 3.000000e+00))"
+              );
+              let _ = writeln!(self.out, "  {h} = fmul <8 x float> {y0}, splat (float 5.000000e-01)");
+              let _ = writeln!(self.out, "  {t} = fmul <8 x float> {h}, {s}");
+              self.store_local(ir_fn, *dst, &t);
             } else {
-              let _ = writeln!(self.out, "  {t} = fdiv {vt} {ones}, {sq}");
+              let sq = self.tmp();
+              let one0 = self.tmp();
+              let ones = self.tmp();
+              let t = self.tmp();
+              let _ = writeln!(self.out, "  {sq} = call {vt} @llvm.sqrt.{suf}({vt} {vv})");
+              let _ = writeln!(self.out, "  {one0} = insertelement {vt} poison, {elt} 1.0, i32 0");
+              let _ = writeln!(
+                self.out,
+                "  {ones} = shufflevector {vt} {one0}, {vt} poison, <{n} x i32> zeroinitializer"
+              );
+              if matches!(*ty, IrType::F32x4 | IrType::F32x8) && is_x86_64_target() {
+                let _ = writeln!(self.out, "  {t} = fdiv arcp afn {vt} {ones}, {sq}");
+              } else {
+                let _ = writeln!(self.out, "  {t} = fdiv {vt} {ones}, {sq}");
+              }
+              self.store_local(ir_fn, *dst, &t);
             }
-            self.store_local(ir_fn, *dst, &t);
           }
         }
       }
@@ -9846,5 +9940,79 @@ int main(void) {
       fn_body.contains(&format!("ret i64 {pre_len}")),
       "expected O3 to return pre-call SoaVec len {pre_len} across gob_soa_ensure_unique:\n{fn_body}"
     );
+  }
+
+  #[test]
+  fn f32x8_rsqrt_approx_uses_avx_fma_var_a_and_falls_back_on_baseline() {
+    let make_mod = |ty: IrType| IrModule {
+      module_name: None,
+      source_locs: vec![],
+      structs: vec![],
+      enums: vec![],
+      inline_arrays: vec![],
+      dicts: vec![],
+      extern_fns: vec![],
+      strings: vec![],
+      functions: vec![IrFunction {
+        id: FuncId(0),
+        name: "rsqrt_test".to_string(),
+        params: vec![(LocalId(0), ty, gobln_ir::Ownership::Owned)],
+        ret_type: ty,
+        locals: vec![ty, ty],
+        blocks: vec![BasicBlock {
+          id: BlockId(0),
+          inst_locs: vec![None],
+          insts: vec![IrInst::SimdUnOp {
+            dst: LocalId(1),
+            op: gobln_ir::SimdUnOpKind::RsqrtApprox,
+            val: LocalId(0),
+            ty,
+          }],
+          term: Terminator::Return { value: Some(LocalId(1)) },
+        }],
+        effects: gobln_ir::FnEffectFlags::empty(),
+      }],
+      entry_func: Some(FuncId(0)),
+      exports: vec![],
+      tests: vec![],
+      required_runtime_features: Default::default(),
+    };
+
+    let m8 = make_mod(IrType::F32x8);
+    // Explicit AVX+FMA CPU (`znver3`): emits var_a (@llvm.x86.avx.rsqrt.ps.256 + @llvm.fma.v8f32).
+    if is_x86_64_target() {
+      let avx_ll = emit_llvm_ir_with_cpu(&m8, EmitMode::Executable, Some("znver3"));
+      assert!(avx_ll.contains("call <8 x float> @llvm.x86.avx.rsqrt.ps.256("));
+      assert!(avx_ll.contains("declare <8 x float> @llvm.x86.avx.rsqrt.ps.256("));
+      assert!(avx_ll.contains("call <8 x float> @llvm.fma.v8f32("));
+      assert!(!avx_ll.contains("fdiv arcp afn <8 x float>"));
+      let opt_avx = crate::optimize_llvm_ir_with_cpu(&avx_ll, crate::OptLevel::O3, Some("znver3"))
+        .expect("O3 znver3 var_a IR must validate");
+      assert!(opt_avx.contains("@llvm.x86.avx.rsqrt.ps.256"));
+    }
+
+    // Default / baseline x86-64 (None): emits fallback `fdiv arcp afn`, zero AVX intrinsic.
+    let base_ll = emit_llvm_ir_with_cpu(&m8, EmitMode::Executable, None);
+    assert!(!base_ll.contains("llvm.x86.avx.rsqrt.ps.256"));
+    if is_x86_64_target() {
+      assert!(base_ll.contains("fdiv arcp afn <8 x float>"));
+    }
+
+    // Conservative fallback for AVX-only (no FMA) and unknown CPU names.
+    for cpu in ["x86-64", "x86-64-v2", "sandybridge", "unknown-future-cpu"] {
+      let ll = emit_llvm_ir_with_cpu(&m8, EmitMode::Executable, Some(cpu));
+      assert!(
+        !ll.contains("llvm.x86.avx.rsqrt.ps.256"),
+        "cpu={cpu} must not emit AVX+FMA rsqrt"
+      );
+    }
+
+    // f32x4 stays unchanged even on AVX+FMA CPUs.
+    let m4 = make_mod(IrType::F32x4);
+    let ll4 = emit_llvm_ir_with_cpu(&m4, EmitMode::Executable, Some("znver3"));
+    assert!(!ll4.contains("llvm.x86.avx.rsqrt.ps.256"));
+    if is_x86_64_target() {
+      assert!(ll4.contains("fdiv arcp afn <4 x float>"));
+    }
   }
 }

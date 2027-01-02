@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
-pub use codegen::{EmitMode, emit_llvm_ir};
+pub use codegen::{EmitMode, emit_llvm_ir, emit_llvm_ir_with_cpu};
 use gobln_ir::IrModule;
 pub use runtime_link::{
   RUNTIME_FEATURE_SPECS, RuntimeFeatureSpec, find_feature_spec, find_or_build_feature_runtime_lib, resolve_runtime_feature_libs,
@@ -150,7 +150,7 @@ pub fn emit_native_object_with_cpu(
   target_cpu: Option<&str>,
   obj_path: &Path,
 ) -> Result<String, String> {
-  let raw_ll = emit_llvm_ir(ir, mode);
+  let raw_ll = emit_llvm_ir_with_cpu(ir, mode, target_cpu);
   let opt_ll = optimize_llvm_ir_with_cpu(&raw_ll, opt, target_cpu)?;
 
   let mut child = Command::new("llc")

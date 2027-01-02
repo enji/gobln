@@ -907,3 +907,66 @@ fn main() with(Console) {
   assert!(ll.contains(", !noalias !"), "expected !noalias metadata on distinct columns");
   assert!(ll.contains("distinct !{"), "expected distinct alias domain/scope nodes");
 }
+
+#[test]
+fn f32x8_rsqrt_approx_native_cpu_and_baseline_masked_edge_cases() {
+  let src = r#"
+fn main() with(Console) {
+  let eps = f32x8::splat(0.0001f32);
+  let z = f32x8::splat(0.0f32);
+  let nan = 0.0f32 / 0.0f32;
+  let r_pos = f32x8::new(1.0f32, 4.0f32, 16.0f32, 64.0f32, 0.25f32, 9.0f32, 100.0f32, 256.0f32);
+  let inv = r_pos.rsqrt_approx();
+  let r_edge = f32x8::new(0.0f32, -1.0f32, nan, 0.0001f32, 4.0f32, 16.0f32, 0.00001f32, 1.0f32);
+  let guarded = f32x8::select(r_edge.gt(eps), r_edge.rsqrt_approx(), z);
+  println("{inv.lane(0)} {inv.lane(1)} {inv.lane(2)} {inv.lane(3)} {inv.lane(4)} {inv.lane(6)} {inv.lane(7)}");
+  println("{guarded.lane(0)} {guarded.lane(1)} {guarded.lane(2)} {guarded.lane(3)} {guarded.lane(4)} {guarded.lane(5)} {guarded.lane(6)} {guarded.lane(7)}");
+}
+"#;
+  let def_out = run_native("rsqrt_var_a_def", src);
+  assert_eq!(
+    def_out,
+    "1.0 0.5 0.25 0.125 2.0 0.10000000149011612 0.0625\n0.0 0.0 0.0 0.0 0.5 0.25 0.0 1.0"
+  );
+
+  // Also run under `--target-cpu native` (exercises AVX+FMA `var_a` path on AVX/FMA hosts).
+  let dir = fresh_temp_dir("rsqrt_var_a_nat");
+  let file = dir.join("main.gob");
+  let bin = dir.join("main_bin");
+  std::fs::write(&file, src).expect("write src");
+  let b = Command::new(gob_bin())
+    .args([
+      "build",
+      "--target",
+      "native",
+      "--opt-level",
+      "O3",
+      "--target-cpu",
+      "native",
+      file.to_str().unwrap(),
+      "-o",
+      bin.to_str().unwrap(),
+    ])
+    .output()
+    .expect("build native");
+  assert!(
+    b.status.success(),
+    "gob build failed:\n{}",
+    String::from_utf8_lossy(&b.stderr)
+  );
+  let run = Command::new(&bin).output().expect("run native");
+  let _ = std::fs::remove_dir_all(&dir);
+  assert!(run.status.success(), "native binary failed");
+  let nat_out = String::from_utf8_lossy(&run.stdout).trim().to_string();
+  let lines: Vec<&str> = nat_out.lines().collect();
+  assert_eq!(lines.len(), 2, "unexpected stdout:\n{nat_out}");
+  let vals: Vec<f32> = lines[0].split_whitespace().map(|s| s.parse().unwrap()).collect();
+  let expected = [1.0f32, 0.5, 0.25, 0.125, 2.0, 0.1, 0.0625];
+  for (got, exp) in vals.iter().zip(expected.iter()) {
+    assert!(
+      (got - exp).abs() <= 1e-6 * exp.max(1.0),
+      "rsqrt mismatch: got {got}, expected {exp}"
+    );
+  }
+  assert_eq!(lines[1], "0.0 0.0 0.0 0.0 0.5 0.25 0.0 1.0");
+}
