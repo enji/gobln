@@ -1,0 +1,78 @@
+type Body = (x: f32, y: f32, vx: f32, vy: f32);
+
+fn step_bodies_simd(s: SoaVec[Body], eps: f32, dt: f32, k: f32) -> SoaVec[Body] {
+  let n = soa::len(s);
+  let chunks = n / 4usize;
+  let eps_v = f32x4::splat(eps);
+  let dt_v = f32x4::splat(dt);
+  let k_v = f32x4::splat(k);
+  let s_main = (0usize..chunks).fold(s, |acc, ci| {
+    let idx = ci * 4usize;
+    let x = acc.col_load_f32x4(acc.x, idx);
+    let y = acc.col_load_f32x4(acc.y, idx);
+    let vx = acc.col_load_f32x4(acc.vx, idx);
+    let r2 = x.fma(x, y.fma(y, eps_v));
+    let inv_r_raw = r2.rsqrt_approx();
+    // No `boolx4` / `f32x4::select` yet: preserve exact `r2 > eps` guard per lane.
+    let inv_r = f32x4::new(
+      (r2.lane(0) > eps).select(inv_r_raw.lane(0), 0.0f32),
+      (r2.lane(1) > eps).select(inv_r_raw.lane(1), 0.0f32),
+      (r2.lane(2) > eps).select(inv_r_raw.lane(2), 0.0f32),
+      (r2.lane(3) > eps).select(inv_r_raw.lane(3), 0.0f32),
+    );
+    let inv_r3 = inv_r * inv_r * inv_r;
+    let ax = k_v * x * inv_r3;
+    let next_vx = ax.fma(dt_v, vx);
+    acc.col_store_f32x4(acc.vx, idx, next_vx)
+  });
+  let tail_start = chunks * 4usize;
+  (tail_start..n).fold(s_main, |acc, i| {
+    let x = acc.x[i];
+    let y = acc.y[i];
+    let vx = acc.vx[i];
+    let r2 = x.fma(x, y.fma(y, eps));
+    let inv_r = (r2 > eps).select(r2.rsqrt_approx(), 0.0f32);
+    let inv_r3 = inv_r * inv_r * inv_r;
+    let ax = k * x * inv_r3;
+    acc.vx.set(i, ax.fma(dt, vx))
+  })
+}
+
+fn checksum_simd(s: SoaVec[Body]) -> f32 {
+  let n = soa::len(s);
+  let chunks = n / 4usize;
+  let acc_v = (0usize..chunks).fold(f32x4::splat(0.0f32), |acc, ci| {
+    let idx = ci * 4usize;
+    let vx = s.col_load_f32x4(s.vx, idx);
+    let x = s.col_load_f32x4(s.x, idx);
+    acc + vx.fma(vx, x)
+  });
+  let base = acc_v.sum_reassoc();
+  let tail_start = chunks * 4usize;
+  (tail_start..n).fold(base, |acc, i| {
+    let vx = s.vx[i];
+    let x = s.x[i];
+    acc + vx.fma(vx, x)
+  })
+}
+
+fn main() with(Console) {
+  let n = 100000usize;
+  let eps = 0.0001f32;
+  let dt = 0.01f32;
+  let k = -1.0f32;
+  let s0: SoaVec[Body] = soa::with_capacity[Body](n);
+  let s_init = (0usize..n).fold(s0, |acc, i| {
+    let fi = (i as f32) * 0.001f32 + 1.0f32;
+    let x = if i < 10usize { 0.0f32 } else { fi };
+    let y = if i < 10usize { 0.0f32 } else { fi * 0.75f32 + 0.5f32 };
+    let vx = if i < 10usize { 0.5f32 } else { (i as f32) * 0.0001f32 };
+    let vy = if i < 10usize { -0.25f32 } else { 0.0f32 };
+    acc.push(Body(x, y, vx, vy))
+  });
+  let s_final = (0usize..4000usize).fold(s_init, |acc, _step| {
+    step_bodies_simd(acc, eps, dt, k)
+  });
+  let sum = checksum_simd(s_final);
+  println("{s_final.vx[0]} {s_final.vx[50000]} {s_final.vx[99999]} {sum}");
+}
