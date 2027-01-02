@@ -2,25 +2,25 @@ type Body = (x: f32, y: f32, vx: f32, vy: f32);
 
 fn step_bodies_simd(s: SoaVec[Body], eps: f32, dt: f32, k: f32) -> SoaVec[Body] {
   let n = soa::len(s);
-  let chunks = n / 4usize;
-  let eps_v = f32x4::splat(eps);
-  let dt_v = f32x4::splat(dt);
-  let k_v = f32x4::splat(k);
-  let zero_v = f32x4::splat(0.0f32);
+  let chunks = n / 8usize;
+  let eps_v = f32x8::splat(eps);
+  let dt_v = f32x8::splat(dt);
+  let k_v = f32x8::splat(k);
+  let zero_v = f32x8::splat(0.0f32);
   let s_main = (0usize..chunks).fold(s, |acc, ci| {
-    let idx = ci * 4usize;
-    let x = acc.col_load_f32x4(acc.x, idx);
-    let y = acc.col_load_f32x4(acc.y, idx);
-    let vx = acc.col_load_f32x4(acc.vx, idx);
+    let idx = ci * 8usize;
+    let x = acc.col_load_f32x8(acc.x, idx);
+    let y = acc.col_load_f32x8(acc.y, idx);
+    let vx = acc.col_load_f32x8(acc.vx, idx);
     let r2 = x.fma(x, y.fma(y, eps_v));
     let inv_r_raw = r2.rsqrt_approx();
-    let inv_r = f32x4::select(r2.gt(eps_v), inv_r_raw, zero_v);
+    let inv_r = f32x8::select(r2.gt(eps_v), inv_r_raw, zero_v);
     let inv_r3 = inv_r * inv_r * inv_r;
     let ax = k_v * x * inv_r3;
     let next_vx = ax.fma(dt_v, vx);
-    acc.col_store_f32x4(acc.vx, idx, next_vx)
+    acc.col_store_f32x8(acc.vx, idx, next_vx)
   });
-  let tail_start = chunks * 4usize;
+  let tail_start = chunks * 8usize;
   (tail_start..n).fold(s_main, |acc, i| {
     let x = acc.x[i];
     let y = acc.y[i];
@@ -35,15 +35,15 @@ fn step_bodies_simd(s: SoaVec[Body], eps: f32, dt: f32, k: f32) -> SoaVec[Body] 
 
 fn checksum_simd(s: SoaVec[Body]) -> f32 {
   let n = soa::len(s);
-  let chunks = n / 4usize;
-  let acc_v = (0usize..chunks).fold(f32x4::splat(0.0f32), |acc, ci| {
-    let idx = ci * 4usize;
-    let vx = s.col_load_f32x4(s.vx, idx);
-    let x = s.col_load_f32x4(s.x, idx);
+  let chunks = n / 8usize;
+  let acc_v = (0usize..chunks).fold(f32x8::splat(0.0f32), |acc, ci| {
+    let idx = ci * 8usize;
+    let vx = s.col_load_f32x8(s.vx, idx);
+    let x = s.col_load_f32x8(s.x, idx);
     acc + vx.fma(vx, x)
   });
   let base = acc_v.sum_reassoc();
-  let tail_start = chunks * 4usize;
+  let tail_start = chunks * 8usize;
   (tail_start..n).fold(base, |acc, i| {
     let vx = s.vx[i];
     let x = s.x[i];
