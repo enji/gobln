@@ -435,6 +435,15 @@ pub struct SoaColArg {
   pub noalias: bool,
 }
 
+/// Range source descriptor for `IrInst::SoaFusedMapCol` / `SoaFusedFold`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FusedRange {
+  pub start: LocalId,
+  pub end: LocalId,
+  pub elem_ty: IrType,
+  pub inclusive: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum IrInst {
   ConstI32 {
@@ -1273,7 +1282,7 @@ pub enum IrInst {
     src_vecs: Vec<LocalId>,
     src_vec_kinds: Vec<FusedBufKind>,
     cols: Vec<SoaColArg>,
-    ranges: Vec<(LocalId, LocalId)>,
+    ranges: Vec<FusedRange>,
     func: FuncId,
     capture_args: Vec<LocalId>,
   },
@@ -1284,7 +1293,7 @@ pub enum IrInst {
     src_vecs: Vec<LocalId>,
     src_vec_kinds: Vec<FusedBufKind>,
     cols: Vec<SoaColArg>,
-    ranges: Vec<(LocalId, LocalId)>,
+    ranges: Vec<FusedRange>,
     init: LocalId,
     func: FuncId,
     capture_args: Vec<LocalId>,

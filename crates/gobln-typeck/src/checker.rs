@@ -13377,7 +13377,13 @@ impl<'a> TypeChecker<'a> {
         if !self.check_arity(name, args, 3, span) {
           return Some(self.err_expr(span));
         }
-        let stream = self.check_expr(&args[0], None);
+        let stream = match self.try_check_fused_stream_expr(&args[0]) {
+          Some(s) => s,
+          None => self.check_expr(&args[0], None),
+        };
+        if matches!(stream.kind, TypedExprKind::Error) {
+          return Some(self.err_expr(span));
+        }
         let stream_ty = self.resolve_ty(&stream.ty);
         let elems = match stream_ty {
           Ty::FusedStream(elems) => elems,
@@ -13709,11 +13715,11 @@ impl<'a> TypeChecker<'a> {
     if saw_zip && saw_multi_arg_lambda {
       return true;
     }
-    // Also route pure half-open `i64` `start..end` chains (e.g., `(0..n).map(|i| i * i).sum()`).
-    matches!(cur.kind, ExprKind::Range { inclusive: false, .. })
+    // Also route pure `i32`/`i64`/`usize` `start..end` / `start..=end` chains.
+    matches!(cur.kind, ExprKind::Range { .. })
   }
 
-  /// Checks a single fused stream source (`SoaCol`, flat-POD `Vec[T]`, or half-open `Range[i64]`).
+  /// Checks a single fused stream source (`SoaCol`, flat-POD `Vec[T]`, or `Range[i32|i64|usize]`).
   fn check_fused_source_elem_ty(&mut self, te: &TypedExpr) -> Result<Ty, String> {
     match self.resolve_ty(&te.ty) {
       Ty::SoaCol(sid, col) => {
@@ -13735,11 +13741,11 @@ impl<'a> TypeChecker<'a> {
       }
       Ty::Range(elem) => {
         let et = self.resolve_ty(&elem);
-        if et == Ty::I64 && matches!(te.kind, TypedExprKind::Range { inclusive: false, .. }) {
-          Ok(Ty::I64)
+        if matches!(et, Ty::I64 | Ty::I32 | Ty::Usize) && matches!(te.kind, TypedExprKind::Range { .. }) {
+          Ok(et)
         } else {
           Err(format!(
-            "fused stream supports only half-open `i64` `start..end` ranges, found `Range[{}]`",
+            "fused stream supports only `i32`, `i64`, or `usize` `start..end` / `start..=end` ranges, found `Range[{}]`",
             self.ty_str(&et)
           ))
         }
@@ -14261,11 +14267,11 @@ impl<'a> TypeChecker<'a> {
     };
     let init = self.check_expr(&args[1], expected);
     let acc_ty = self.resolve_ty(&init.ty);
-    if !matches!(acc_ty, Ty::I32 | Ty::I64 | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Error) {
+    if !matches!(acc_ty, Ty::I32 | Ty::I64 | Ty::Usize | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Error) {
       self.diagnostics.push(self.diag(
         E0208_INVALID_OPERATION,
         format!(
-          "`SoaVec` stream `.fold(...)` supports scalar POD accumulators (`i32`, `i64`, `f32`, `f64`, `bool`), found `{}`",
+          "`SoaVec` stream `.fold(...)` supports scalar POD accumulators (`i32`, `i64`, `usize`, `f32`, `f64`, `bool`), found `{}`",
           self.ty_str(&acc_ty)
         ),
         init.span,
@@ -14408,13 +14414,13 @@ impl<'a> TypeChecker<'a> {
       }
     } else {
       match elem_ty {
-        Ty::I32 | Ty::I64 => TypedExprKind::IntLit(0),
+        Ty::I32 | Ty::I64 | Ty::Usize => TypedExprKind::IntLit(0),
         Ty::F32 | Ty::F64 => TypedExprKind::FloatLit(0.0),
         other => {
           self.diagnostics.push(self.diag(
             E0208_INVALID_OPERATION,
             format!(
-              "`SoaVec` stream `.sum()` supports numeric scalar columns (`i32`, `i64`, `f32`, `f64`), found `{}`",
+              "`SoaVec` stream `.sum()` supports numeric scalar columns (`i32`, `i64`, `usize`, `f32`, `f64`), found `{}`",
               self.ty_str(&other)
             ),
             span,

@@ -1,5 +1,5 @@
 //! Compile-time Strymonas-style loop fusion for `SoaVec[T]` columns, flat-POD `Vec[T]` buffers,
-//! and half-open `i64` `start..end` ranges (`zip` + `filter` + `map` + `write_col` / `write_vec` / `fold` / `sum`).
+//! and `i32`/`i64`/`usize` `start..end` / `start..=end` ranges (`zip` + `filter` + `map` + `write_col` / `write_vec` / `fold` / `sum`).
 //!
 //! All stream descriptor types (`StreamSource`, `StreamOp`, `StreamSink`) exist strictly at
 //! compile time during IR lowering and leave zero runtime representation.
@@ -10,7 +10,8 @@ use gobln_typeck::{Ty, TypedExpr, TypedExprKind, TypedLambda};
 
 use crate::effects::{self, FnEffectFlags};
 use crate::ir::{
-  BlockId, FusedBufKind, IrBinOp, IrFunction, IrInst, IrType, LocalId, Ownership, SoaColArg, StructId, Terminator,
+  BlockId, FusedBufKind, FusedRange, IrBinOp, IrFunction, IrInst, IrType, LocalId, Ownership, SoaColArg, StructId,
+  Terminator,
 };
 use crate::lower::FnBuilder;
 
@@ -19,7 +20,12 @@ use crate::lower::FnBuilder;
 pub(crate) enum StreamSource {
   SoaCol { vec: LocalId, col_idx: u32, elem_ty: IrType },
   VecBuf { vec: LocalId, elem_ty: IrType },
-  Range { start: LocalId, end: LocalId },
+  Range {
+    start: LocalId,
+    end: LocalId,
+    elem_ty: IrType,
+    inclusive: bool,
+  },
 }
 
 /// Compile-time-only operator tree for a fused stream.
@@ -89,6 +95,7 @@ enum SourceSlot {
   },
   Range {
     range_idx: usize,
+    elem_ty: IrType,
   },
 }
 
@@ -160,16 +167,21 @@ fn build_stream_op<'a>(
     TypedExprKind::Range {
       start,
       end,
-      inclusive: false,
+      inclusive,
     } => {
       let st_ty = builder.lower_ty(&start.ty);
       let en_ty = builder.lower_ty(&end.ty);
-      if st_ty != IrType::I64 || en_ty != IrType::I64 {
+      if st_ty != en_ty || !matches!(st_ty, IrType::I32 | IrType::I64 | IrType::Usize) {
         return None;
       }
       let s = builder.lower_expr(start)?;
       let e = builder.lower_expr(end)?;
-      Some(StreamOp::Source(StreamSource::Range { start: s, end: e }))
+      Some(StreamOp::Source(StreamSource::Range {
+        start: s,
+        end: e,
+        elem_ty: st_ty,
+        inclusive: *inclusive,
+      }))
     }
     TypedExprKind::SoaZip { left, right } => {
       let l = build_stream_op(builder, left, vec_locals)?;
@@ -295,16 +307,37 @@ fn emit_source_values(
         });
         values.push(Some(val));
       }
-      SourceSlot::Range { range_idx } => {
-        let l = hfb.new_local(IrType::I64);
+      SourceSlot::Range { range_idx, elem_ty } => {
+        let sum64 = hfb.new_local(IrType::I64);
         hfb.emit(IrInst::BinOp {
-          dst: l,
+          dst: sum64,
           op: IrBinOp::Add,
           operand_ty: IrType::I64,
           lhs: range_start_params[range_idx],
           rhs: idx,
         });
-        values.push(Some(l));
+        let val = if elem_ty == IrType::I32 {
+          let v32 = hfb.new_local(IrType::I32);
+          hfb.emit(IrInst::IntCast {
+            dst: v32,
+            src: sum64,
+            from_ty: IrType::I64,
+            to_ty: IrType::I32,
+          });
+          v32
+        } else if elem_ty == IrType::Usize {
+          let vu = hfb.new_local(IrType::Usize);
+          hfb.emit(IrInst::IntCast {
+            dst: vu,
+            src: sum64,
+            from_ty: IrType::I64,
+            to_ty: IrType::Usize,
+          });
+          vu
+        } else {
+          sum64
+        };
+        values.push(Some(val));
       }
     }
   }
@@ -404,7 +437,7 @@ fn lower_fused_write(
   }];
   let mut col_lookup: HashMap<BufKey, usize> = HashMap::new();
   col_lookup.insert(sink_key, 0);
-  let mut ranges: Vec<(LocalId, LocalId)> = Vec::new();
+  let mut ranges: Vec<FusedRange> = Vec::new();
 
   let mut source_slots: Vec<SourceSlot> = Vec::with_capacity(sources.len());
   for src in &sources {
@@ -473,10 +506,20 @@ fn lower_fused_write(
           is_vec_buf: true,
         });
       }
-      StreamSource::Range { start, end } => {
+      StreamSource::Range {
+        start,
+        end,
+        elem_ty,
+        inclusive,
+      } => {
         let range_idx = ranges.len();
-        ranges.push((start, end));
-        source_slots.push(SourceSlot::Range { range_idx });
+        ranges.push(FusedRange {
+          start,
+          end,
+          elem_ty,
+          inclusive,
+        });
+        source_slots.push(SourceSlot::Range { range_idx, elem_ty });
       }
     }
   }
@@ -667,7 +710,7 @@ pub(crate) fn lower_soa_fold(
 
   let mut cols: Vec<SoaColArg> = Vec::new();
   let mut col_lookup: HashMap<BufKey, usize> = HashMap::new();
-  let mut ranges: Vec<(LocalId, LocalId)> = Vec::new();
+  let mut ranges: Vec<FusedRange> = Vec::new();
   let mut source_slots: Vec<SourceSlot> = Vec::with_capacity(sources.len());
   for src in &sources {
     match *src {
@@ -715,10 +758,20 @@ pub(crate) fn lower_soa_fold(
           is_vec_buf: true,
         });
       }
-      StreamSource::Range { start, end } => {
+      StreamSource::Range {
+        start,
+        end,
+        elem_ty,
+        inclusive,
+      } => {
         let range_idx = ranges.len();
-        ranges.push((start, end));
-        source_slots.push(SourceSlot::Range { range_idx });
+        ranges.push(FusedRange {
+          start,
+          end,
+          elem_ty,
+          inclusive,
+        });
+        source_slots.push(SourceSlot::Range { range_idx, elem_ty });
       }
     }
   }

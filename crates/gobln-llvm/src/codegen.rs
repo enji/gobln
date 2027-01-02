@@ -810,6 +810,19 @@ declare i64 @gob_hob_wake(ptr, ptr)
     if acc_writes != 1 {
       return false;
     }
+    // Bail out to `emit_function` when any body instruction can split the basic block
+    // (e.g., checked unsigned arithmetic or integer div/rem), which would invalidate the
+    // single-block predecessor label assumed by the header `phi`.
+    let splits_block = body.insts.iter().any(|i| match i {
+      IrInst::BinOp { op, operand_ty, .. } => {
+        (operand_ty.is_unsigned_int() && matches!(op, IrBinOp::Add | IrBinOp::Sub | IrBinOp::Mul))
+          || matches!(op, IrBinOp::Div | IrBinOp::Rem)
+      }
+      _ => false,
+    });
+    if splits_block {
+      return false;
+    }
     // Ensure `next_acc` is defined in body before the copy.
     let mut sym_decls = Vec::new();
     let mut soa_col_pos = 0usize;
@@ -1460,6 +1473,72 @@ declare i64 @gob_hob_wake(ptr, ptr)
     let _ = writeln!(self.out, "{join_l}:");
     let _ = writeln!(self.out, "  {res} = phi i64 [ 0, %{null_l} ], [ {lv}, %{load_l} ]");
     (res, join_l.to_string())
+  }
+
+  /// Computes the clamped non-negative `i64` trip count and `i64` start value for a fused
+  /// `Range[i32 | i64 | usize]` (`..` or `..=`) source without overflow traps.
+  fn emit_fused_range_trip_and_start(&mut self, ir_fn: &IrFunction, r: &gobln_ir::FusedRange) -> (String, String) {
+    let sv = self.load_local(ir_fn, r.start);
+    let ev = self.load_local(ir_fn, r.end);
+    match r.elem_ty {
+      IrType::I32 => {
+        // `i32::MAX - i32::MIN + 1` fits in `i64` with zero overflow.
+        let sv64 = self.tmp();
+        let ev64 = self.tmp();
+        let _ = writeln!(self.out, "  {sv64} = sext i32 {sv} to i64");
+        let _ = writeln!(self.out, "  {ev64} = sext i32 {ev} to i64");
+        let ok = self.tmp();
+        let diff = self.tmp();
+        let len_val = self.tmp();
+        let rlen = self.tmp();
+        let cmp = if r.inclusive { "sge" } else { "sgt" };
+        let _ = writeln!(self.out, "  {ok} = icmp {cmp} i64 {ev64}, {sv64}");
+        let _ = writeln!(self.out, "  {diff} = sub i64 {ev64}, {sv64}");
+        if r.inclusive {
+          let _ = writeln!(self.out, "  {len_val} = add i64 {diff}, 1");
+          let _ = writeln!(self.out, "  {rlen} = select i1 {ok}, i64 {len_val}, i64 0");
+        } else {
+          let _ = writeln!(self.out, "  {rlen} = select i1 {ok}, i64 {diff}, i64 0");
+        }
+        (rlen, sv64)
+      }
+      IrType::Usize | IrType::I64 => {
+        let is_unsigned = r.elem_ty == IrType::Usize;
+        let ext = if is_unsigned { "zext" } else { "sext" };
+        let cmp = match (is_unsigned, r.inclusive) {
+          (true, true) => "uge",
+          (true, false) => "ugt",
+          (false, true) => "sge",
+          (false, false) => "sgt",
+        };
+        let sv128 = self.tmp();
+        let ev128 = self.tmp();
+        let ok = self.tmp();
+        let diff = self.tmp();
+        let len128 = self.tmp();
+        let clamped_check = self.tmp();
+        let len_trunc = self.tmp();
+        let pos_len = self.tmp();
+        let rlen = self.tmp();
+        let _ = writeln!(self.out, "  {sv128} = {ext} i64 {sv} to i128");
+        let _ = writeln!(self.out, "  {ev128} = {ext} i64 {ev} to i128");
+        let _ = writeln!(self.out, "  {ok} = icmp {cmp} i128 {ev128}, {sv128}");
+        let _ = writeln!(self.out, "  {diff} = sub i128 {ev128}, {sv128}");
+        let raw_len = if r.inclusive {
+          let _ = writeln!(self.out, "  {len128} = add i128 {diff}, 1");
+          &len128
+        } else {
+          &diff
+        };
+        // Clamp to `i64::MAX` since the fused loop header compares `icmp slt i64 %idx, %n`.
+        let _ = writeln!(self.out, "  {clamped_check} = icmp sgt i128 {raw_len}, 9223372036854775807");
+        let _ = writeln!(self.out, "  {len_trunc} = trunc i128 {raw_len} to i64");
+        let _ = writeln!(self.out, "  {pos_len} = select i1 {clamped_check}, i64 9223372036854775807, i64 {len_trunc}");
+        let _ = writeln!(self.out, "  {rlen} = select i1 {ok}, i64 {pos_len}, i64 0");
+        (rlen, sv)
+      }
+      _ => unreachable!("unsupported fused range element type: {:?}", r.elem_ty),
+    }
   }
 
   /// Calls `@gob_soa_ensure_unique(sp)` and informs LLVM via `@llvm.assume`
@@ -6044,15 +6123,8 @@ declare i64 @gob_hob_wake(ptr, ptr)
           vec_ptrs.push(svp);
         }
         let mut range_start_vals = Vec::with_capacity(ranges.len());
-        for &(st, en) in ranges {
-          let sv = self.load_local(ir_fn, st);
-          let ev = self.load_local(ir_fn, en);
-          let ok = self.tmp();
-          let diff = self.tmp();
-          let rlen = self.tmp();
-          let _ = writeln!(self.out, "  {ok} = icmp sgt i64 {ev}, {sv}");
-          let _ = writeln!(self.out, "  {diff} = sub i64 {ev}, {sv}");
-          let _ = writeln!(self.out, "  {rlen} = select i1 {ok}, i64 {diff}, i64 0");
+        for r in ranges {
+          let (rlen, sv) = self.emit_fused_range_trip_and_start(ir_fn, r);
           let is_lt = self.tmp();
           let next_trip = self.tmp();
           let _ = writeln!(self.out, "  {is_lt} = icmp slt i64 {rlen}, {trip}");
@@ -6129,15 +6201,8 @@ declare i64 @gob_hob_wake(ptr, ptr)
           vec_ptrs.push(svp);
         }
         let mut range_start_vals = Vec::with_capacity(ranges.len());
-        for &(st, en) in ranges {
-          let sv = self.load_local(ir_fn, st);
-          let ev = self.load_local(ir_fn, en);
-          let ok = self.tmp();
-          let diff = self.tmp();
-          let rlen = self.tmp();
-          let _ = writeln!(self.out, "  {ok} = icmp sgt i64 {ev}, {sv}");
-          let _ = writeln!(self.out, "  {diff} = sub i64 {ev}, {sv}");
-          let _ = writeln!(self.out, "  {rlen} = select i1 {ok}, i64 {diff}, i64 0");
+        for r in ranges {
+          let (rlen, sv) = self.emit_fused_range_trip_and_start(ir_fn, r);
           trip = Some(match trip {
             None => rlen,
             Some(prev) => {

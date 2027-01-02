@@ -254,3 +254,101 @@ fn main() {
     assert!(!errs.is_empty(), "case `{name}` must emit at least one diagnostic");
   }
 }
+
+#[test]
+fn i32_range_exclusive_inclusive_negative_and_empty_fuse() {
+  let src = r#"
+fn sum_excl(start: i32, end: i32) -> i32 {
+  (start..end).map(|i| i).sum()
+}
+
+fn sum_incl(start: i32, end: i32) -> i32 {
+  (start..=end).map(|i| i).sum()
+}
+
+fn main() with(Console) {
+  let a = sum_excl(0i32, 5i32);
+  let b = sum_incl(0i32, 4i32);
+  let c = sum_excl(5i32, 2i32);
+  let d = sum_incl(5i32, 2i32);
+  let e = sum_incl(-2i32, 2i32);
+  let f = sum_incl(3i32, 3i32);
+  let g = sum_incl(-2147483648i32, -2147483648i32);
+  println("{a} {b} {c} {d} {e} {f} {g}");
+}
+"#;
+  let ast = parse_source("range_i32.gob", src).expect("parse ok");
+  let typed = check_program("range_i32.gob", src, &ast).expect("typeck ok");
+  let ir = lower_program(&typed);
+  let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  assert!(raw_ll.contains("__gob_soa_fused_fold_"), "expected fused fold:\n{raw_ll}");
+  assert!(raw_ll.contains("sext i32") && raw_ll.contains("trunc i64"), "{raw_ll}");
+  assert!(raw_ll.contains("icmp sge i64") && raw_ll.contains("icmp sgt i64"), "{raw_ll}");
+
+  assert_eq!(run_native("range_i32", src), "10 10 0 0 0 3 -2147483648");
+}
+
+#[test]
+fn usize_range_exclusive_inclusive_and_empty_fuse() {
+  let src = r#"
+fn sum_u_excl(start: usize, end: usize) -> usize {
+  (start..end).map(|i| i).sum()
+}
+
+fn fold_u_incl(start: usize, end: usize) -> usize {
+  (start..=end).map(|i| i * 2usize).fold(0usize, |acc, x| acc + x)
+}
+
+fn main() with(Console) {
+  let a = sum_u_excl(0usize, 5usize);
+  let b = fold_u_incl(0usize, 4usize);
+  let c = sum_u_excl(5usize, 2usize);
+  let d = fold_u_incl(5usize, 2usize);
+  let e = fold_u_incl(3usize, 3usize);
+  println("{a} {b} {c} {d} {e}");
+}
+"#;
+  let ast = parse_source("range_usize.gob", src).expect("parse ok");
+  let typed = check_program("range_usize.gob", src, &ast).expect("typeck ok");
+  let ir = lower_program(&typed);
+  let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  assert!(raw_ll.contains("__gob_soa_fused_fold_"), "expected fused fold:\n{raw_ll}");
+  assert!(raw_ll.contains("zext i64") && raw_ll.contains("icmp uge i128") && raw_ll.contains("icmp ugt i128"), "{raw_ll}");
+
+  assert_eq!(run_native("range_usize", src), "10 20 0 0 6");
+}
+
+#[test]
+fn i64_inclusive_range_in_fold_write_vec_write_col_and_max_boundary() {
+  let src = r#"
+type Slot = (v: i64);
+
+fn fill_vec(dst: Vec[i64], start: i64, end: i64) -> Vec[i64] {
+  (start..=end).map(|i| i * 10i64).write_vec(dst)
+}
+
+fn fill_col(s: SoaVec[Slot], start: i64, end: i64) -> SoaVec[Slot] {
+  (start..=end).map(|i| i + 100i64).write_col(s, s.v)
+}
+
+fn main() with(Console) {
+  let v0: Vec[i64] = [0i64, 0i64, 0i64, 0i64, 0i64];
+  let v1 = fill_vec(v0, 0i64, 4i64);
+  let s0: SoaVec[Slot] = soa::with_capacity[Slot](5usize);
+  let s1 = (0usize..5usize).fold(s0, |acc, _i| acc.push(Slot(0i64)));
+  let s2 = fill_col(s1, 0i64, 4i64);
+  let max_one = (9223372036854775807i64..=9223372036854775807i64).map(|i| i).fold(0i64, |_a, x| x);
+  let f = (0i64..=4i64).map(|i| i).sum();
+  println("{v1[0]} {v1[4]} {s2.v[0]} {s2.v[4]} {f} {max_one}");
+}
+"#;
+  let ast = parse_source("range_i64_incl.gob", src).expect("parse ok");
+  let typed = check_program("range_i64_incl.gob", src, &ast).expect("typeck ok");
+  let ir = lower_program(&typed);
+  let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  assert!(raw_ll.contains("__gob_soa_fused_"), "expected fused write:\n{raw_ll}");
+  assert!(raw_ll.contains("__gob_soa_fused_fold_"), "expected fused fold:\n{raw_ll}");
+  assert!(raw_ll.contains("sext i64") && raw_ll.contains("icmp sge i128"), "{raw_ll}");
+
+  assert_eq!(run_native("range_i64_incl", src), "0 40 100 104 10 9223372036854775807");
+}

@@ -988,9 +988,9 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
       for sv in src_vecs.iter_mut() {
         f(sv, false);
       }
-      for (s, e) in ranges.iter_mut() {
-        f(s, false);
-        f(e, false);
+      for r in ranges.iter_mut() {
+        f(&mut r.start, false);
+        f(&mut r.end, false);
       }
       for a in capture_args.iter_mut() {
         f(a, false);
@@ -1008,9 +1008,9 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
       for sv in src_vecs.iter_mut() {
         f(sv, false);
       }
-      for (s, e) in ranges.iter_mut() {
-        f(s, false);
-        f(e, false);
+      for r in ranges.iter_mut() {
+        f(&mut r.start, false);
+        f(&mut r.end, false);
       }
       f(init, false);
       for a in capture_args.iter_mut() {
