@@ -649,6 +649,95 @@ whereas `float::clamp(NaN, 0.0, 1.0)` returns `NaN`. If `lo > hi`, `float::clamp
 - `builtin fn format_fixed(x: f32, digits: usize) -> String` — Formats `x` (`f32`) in fixed-point decimal with `digits` fractional places.
 - `builtin fn format_fixed(x: f64, digits: usize) -> String` — Formats `x` (`f64`) in fixed-point decimal with `digits` fractional places.
 
+## `std::geom::vec2`
+
+Two-component `f32` geometric vector (`Vec2`) (`std::geom::vec2`).
+
+Provides a plain named-tuple `f32` struct (`Vec2`, 8 bytes of payload)
+with strict IEEE 754 `f32` arithmetic, dot product, interpolation, and
+normalization. Square roots use the prelude's `Float::sqrt` directly on `f32`
+(identical on `--target native` and `--target wasi`) without widening through
+`std::math::sqrt` (`f64`).
+
+Import via `use std::geom::vec2;`, `use std::geom::vec2::{Vec2, new, normalize};`,
+or call directly via `std::geom::vec2::*`.
+
+# Notes
+`normalize` returns `zero()` when `length_sq(v) == 0.0f32` (including tiny
+subnormals whose squared length underflows to `0.0f32`) to avoid dividing by zero.
+
+- `type Vec2 = (x: f32, y: f32) derive(Eq, Show)` — Two-component `f32` geometric vector (8 bytes of payload).
+- `fn new(x: f32, y: f32) -> Vec2` — Constructs a `Vec2` from `(x, y)` components.
+- `fn zero() -> Vec2` — Returns the zero `Vec2` (`(0.0f32, 0.0f32)`).
+- `fn add(a: Vec2, b: Vec2) -> Vec2` — Component-wise addition `a + b` (strict IEEE 754 `f32`).
+- `fn sub(a: Vec2, b: Vec2) -> Vec2` — Component-wise subtraction `a - b` (strict IEEE 754 `f32`).
+- `fn scale(v: Vec2, s: f32) -> Vec2` — Multiplies each component of `v` by scalar `s`.
+- `fn dot(a: Vec2, b: Vec2) -> f32` — Returns the Euclidean dot product `a.x * b.x + a.y * b.y`.
+- `fn lerp(a: Vec2, b: Vec2, t: f32) -> Vec2` — Linearly interpolates between `a` and `b` using `a + (b - a) * t` per component.
+- `fn length_sq(v: Vec2) -> f32` — Returns the squared Euclidean length `v.x * v.x + v.y * v.y`.
+- `fn length(v: Vec2) -> f32` — Returns the Euclidean length `sqrt(length_sq(v))`.
+- `fn normalize(v: Vec2) -> Vec2` — Returns a unit-length vector in the direction of `v`.
+
+## `std::geom::vec3`
+
+Three-component `f32` geometric vector (`Vec3`) (`std::geom::vec3`).
+
+Provides a plain named-tuple `f32` struct (`Vec3`, 12 bytes of payload)
+with strict IEEE 754 `f32` arithmetic, dot/cross products, interpolation, and
+normalization. Square roots use the prelude's `Float::sqrt` directly on `f32`
+(identical on `--target native` and `--target wasi`) without widening through
+`std::math::sqrt` (`f64`).
+
+Import via `use std::geom::vec3;`, `use std::geom::vec3::{Vec3, new, cross};`,
+or call directly via `std::geom::vec3::*`.
+
+# Notes
+`cross` follows the right-handed rule (`cross(x, y) == z`).
+`normalize` returns `zero()` when `length_sq(v) == 0.0f32` (including tiny
+subnormals whose squared length underflows to `0.0f32`) to avoid dividing by zero.
+
+- `type Vec3 = (x: f32, y: f32, z: f32) derive(Eq, Show)` — Three-component `f32` geometric vector (12 bytes of payload).
+- `fn new(x: f32, y: f32, z: f32) -> Vec3` — Constructs a `Vec3` from `(x, y, z)` components.
+- `fn zero() -> Vec3` — Returns the zero `Vec3` (`(0.0f32, 0.0f32, 0.0f32)`).
+- `fn add(a: Vec3, b: Vec3) -> Vec3` — Component-wise addition `a + b` (strict IEEE 754 `f32`).
+- `fn sub(a: Vec3, b: Vec3) -> Vec3` — Component-wise subtraction `a - b` (strict IEEE 754 `f32`).
+- `fn scale(v: Vec3, s: f32) -> Vec3` — Multiplies each component of `v` by scalar `s`.
+- `fn dot(a: Vec3, b: Vec3) -> f32` — Returns the Euclidean dot product `a.x * b.x + a.y * b.y + a.z * b.z`.
+- `fn cross(a: Vec3, b: Vec3) -> Vec3` — Computes the right-handed cross product `a × b`.
+- `fn lerp(a: Vec3, b: Vec3, t: f32) -> Vec3` — Linearly interpolates between `a` and `b` using `a + (b - a) * t` per component.
+- `fn length_sq(v: Vec3) -> f32` — Returns the squared Euclidean length of `v`.
+- `fn length(v: Vec3) -> f32` — Returns the Euclidean length `sqrt(length_sq(v))`.
+- `fn normalize(v: Vec3) -> Vec3` — Returns a unit-length vector in the direction of `v`.
+
+## `std::geom::vec4`
+
+Four-component `f32` geometric vector (`Vec4`) (`std::geom::vec4`).
+
+Provides a plain named-tuple `f32` struct (`Vec4`, 16 bytes of payload)
+with strict IEEE 754 `f32` arithmetic, dot product, interpolation, and
+normalization. Square roots use the prelude's `Float::sqrt` directly on `f32`
+(identical on `--target native` and `--target wasi`) without widening through
+`std::math::sqrt` (`f64`).
+
+Import via `use std::geom::vec4;`, `use std::geom::vec4::{Vec4, new, normalize};`,
+or call directly via `std::geom::vec4::*`.
+
+# Notes
+`normalize` returns `zero()` when `length_sq(v) == 0.0f32` (including tiny
+subnormals whose squared length underflows to `0.0f32`) to avoid dividing by zero.
+
+- `type Vec4 = (x: f32, y: f32, z: f32, w: f32) derive(Eq, Show)` — Four-component `f32` geometric vector (16 bytes of payload).
+- `fn new(x: f32, y: f32, z: f32, w: f32) -> Vec4` — Constructs a `Vec4` from `(x, y, z, w)` components.
+- `fn zero() -> Vec4` — Returns the zero `Vec4` (`(0.0f32, 0.0f32, 0.0f32, 0.0f32)`).
+- `fn add(a: Vec4, b: Vec4) -> Vec4` — Component-wise addition `a + b` (strict IEEE 754 `f32`).
+- `fn sub(a: Vec4, b: Vec4) -> Vec4` — Component-wise subtraction `a - b` (strict IEEE 754 `f32`).
+- `fn scale(v: Vec4, s: f32) -> Vec4` — Multiplies each component of `v` by scalar `s`.
+- `fn dot(a: Vec4, b: Vec4) -> f32` — Returns the Euclidean dot product of `a` and `b`.
+- `fn lerp(a: Vec4, b: Vec4, t: f32) -> Vec4` — Linearly interpolates between `a` and `b` using `a + (b - a) * t` per component.
+- `fn length_sq(v: Vec4) -> f32` — Returns the squared Euclidean length of `v`.
+- `fn length(v: Vec4) -> f32` — Returns the Euclidean length `sqrt(length_sq(v))`.
+- `fn normalize(v: Vec4) -> Vec4` — Returns a unit-length vector in the direction of `v`.
+
 ## `std::hasher`
 
 Deterministic streaming `Hasher` for custom `impl Hash` implementations (`std::hasher`).
