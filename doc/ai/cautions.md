@@ -64,6 +64,16 @@ This document lists common syntax traps, forbidden constructs, and code-generati
   - Use `bitcast[T](x)` only for same-bit-width numeric bit reinterpretation (`f32 <-> u32`/`i32`, `f64 <-> u64`/`i64`, `i32 <-> u32`, `i64 <-> u64`), and `retag[T](x)` only for zero-cost identical-layout/identical-RC nominal or phantom types (`Id[User] -> Id[Admin]`, `Point -> Velocity`).
   - Float literals require digits on both sides of `.`: write `0.0` or `0.5`, never `0.` or `.5`. Standard `==`/`<`/`Ord::cmp`/`Hash` on `f32`/`f64` use unified total order (`-0.0 == +0.0`, `NaN == NaN`, `+Inf < NaN`); use `std::float` (`float::is_nan`, `float::is_finite`, `float::ieee_eq`, `float::minimum`, `float::maximum`, `float::clamp`) when raw IEEE 754-2019 behavior is needed.
   - `float::format_fixed(x, digits: usize) -> String` (`f32`/`f64`, also `x.format_fixed(digits)` via ADL; lossless `f32 -> f64` widening) uses round-half-to-even and traps when `digits > 1024`.
+  - **`f32x4::rsqrt_approx` / `f32x8::rsqrt_approx` domain & target divergence:** Valid domain is positive finite lanes (`x > 0.0`). Unmasked results for `x <= 0.0`, `NaN`, and `+Inf` diverge across targets; always mask when those values can occur using ordered `gt` and an exact `+0.0` false arm (e.g., `f32x8::select(r2.gt(eps_v), r2.rsqrt_approx(), zero_v)` or `f32x4::select(r2.gt(eps_v), r2.rsqrt_approx(), zero_v)` with finite `eps_v > 0.0` and `zero_v = f32x8::splat(0.0f32)` / `f32x4::splat(0.0f32)`). On `x86-64` AVX+FMA native, the backend folds `0.5^3` scaling into a constant `dt` for `f32x8` only when `select(r2 > eps, rsqrt_approx(r2), +0.0)` uses an exact `+0.0` false arm and finite `eps >= 1.0e-24f32` (in a single-use, single-block `^3 * other * dt` chain).
+
+    | Input `x` | `x86-64` AVX+FMA native (`vrsqrtps` + FMA-NR1)                | Baseline `x86-64` (`fdiv arcp afn 1.0, sqrt(x)`) | Wasm (`1.0 / sqrt(x)`) |
+    | --------- | ------------------------------------------------------------- | ------------------------------------------------ | ---------------------- |
+    | `+0.0`    | `NaN` (`vrsqrtps(+0.0) = +Inf`, `fma(-Inf, +0.0, 3.0) = NaN`) | `+Inf` (subject to LLVM `arcp afn` rewrites)     | `+Inf`                 |
+    | `-0.0`    | `NaN` (`vrsqrtps(-0.0) = -Inf`, `fma(-Inf, -0.0, 3.0) = NaN`) | `-Inf` (subject to LLVM `arcp afn` rewrites)     | `-Inf`                 |
+    | `< 0.0`   | `NaN`                                                         | `NaN`                                            | `NaN`                  |
+    | `NaN`     | `NaN`                                                         | `NaN`                                            | `NaN`                  |
+    | `+Inf`    | `NaN` (`vrsqrtps(+Inf) = +0.0`, `fma(-0.0, +Inf, 3.0) = NaN`) | `+0.0` (subject to LLVM `arcp afn` rewrites)     | `+0.0`                 |
+
   - Byte literals `b'...'` have type `u8`. Avoid `char` arithmetic; iterate with `string::bytes` or `string::chars`.
 - **Comments and multi-line strings:**
   - Use `//` only (`/* ... */` is forbidden). Place `///` doc comments directly above top-level `fn`, `type`, `enum`, or `effect` with no blank line.
