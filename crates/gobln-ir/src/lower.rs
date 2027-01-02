@@ -9356,6 +9356,140 @@ impl<'m> FnBuilder<'m> {
         });
         Some(dst)
       }
+      IntrinsicOp::SoaColLoadSimd(col) => {
+        let vec = self.lower_expr(&args[0]).expect("soa vec");
+        let idx = self.lower_expr(&args[1]).expect("soa simd index");
+        let ty = ir_ty;
+        let width = if ty == IrType::F32x4 { 4u64 } else { 2u64 };
+        // Overflow-safe bounds check: `idx <= len && len - idx >= width`.
+        let len = self.new_local(IrType::Usize);
+        self.emit(IrInst::SoaLen { dst: len, vec });
+        let idx_le = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: idx_le,
+          op: IrBinOp::Ule,
+          operand_ty: IrType::Usize,
+          lhs: idx,
+          rhs: len,
+        });
+        let rem_bb = self.new_block();
+        let ok_bb = self.new_block();
+        let fail_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: idx_le,
+          then_bb: rem_bb,
+          else_bb: fail_bb,
+        });
+        self.cur_bb = rem_bb;
+        let rem = self.new_local(IrType::Usize);
+        self.emit(IrInst::BinOp {
+          dst: rem,
+          op: IrBinOp::Sub,
+          operand_ty: IrType::Usize,
+          lhs: len,
+          rhs: idx,
+        });
+        let w_loc = self.new_local(IrType::Usize);
+        self.emit(IrInst::ConstUsize { dst: w_loc, val: width });
+        let in_bounds = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: in_bounds,
+          op: IrBinOp::Uge,
+          operand_ty: IrType::Usize,
+          lhs: rem,
+          rhs: w_loc,
+        });
+        self.terminate(Terminator::Branch {
+          cond: in_bounds,
+          then_bb: ok_bb,
+          else_bb: fail_bb,
+        });
+        self.cur_bb = fail_bb;
+        let msg = self.module.intern_string("SoaVec SIMD load index out of bounds");
+        self.emit(IrInst::ContractTrap { msg });
+        self.terminate_trap("SoaVec SIMD load index out of bounds");
+        self.cur_bb = ok_bb;
+        let col_ptr = self.new_local(IrType::SoaColPtr);
+        self.emit(IrInst::SoaColPtr { dst: col_ptr, vec, col });
+        let dst = self.new_local(ty);
+        self.emit(IrInst::SoaColLoadSimd {
+          dst,
+          col_ptr,
+          idx,
+          ty,
+        });
+        Some(dst)
+      }
+      IntrinsicOp::SoaColStoreSimd(col) => {
+        let vec = self.lower_expr(&args[0]).expect("soa vec");
+        let idx = self.lower_expr(&args[1]).expect("soa simd index");
+        let ty = self.module.lower_ty(&args[2].ty);
+        let val = self.lower_expr(&args[2]).expect("soa simd value");
+        let width = if ty == IrType::F32x4 { 4u64 } else { 2u64 };
+        // Overflow-safe bounds check BEFORE CoW uniqueness clone.
+        let len = self.new_local(IrType::Usize);
+        self.emit(IrInst::SoaLen { dst: len, vec });
+        let idx_le = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: idx_le,
+          op: IrBinOp::Ule,
+          operand_ty: IrType::Usize,
+          lhs: idx,
+          rhs: len,
+        });
+        let rem_bb = self.new_block();
+        let ok_bb = self.new_block();
+        let fail_bb = self.new_block();
+        self.terminate(Terminator::Branch {
+          cond: idx_le,
+          then_bb: rem_bb,
+          else_bb: fail_bb,
+        });
+        self.cur_bb = rem_bb;
+        let rem = self.new_local(IrType::Usize);
+        self.emit(IrInst::BinOp {
+          dst: rem,
+          op: IrBinOp::Sub,
+          operand_ty: IrType::Usize,
+          lhs: len,
+          rhs: idx,
+        });
+        let w_loc = self.new_local(IrType::Usize);
+        self.emit(IrInst::ConstUsize { dst: w_loc, val: width });
+        let in_bounds = self.new_local(IrType::Bool);
+        self.emit(IrInst::BinOp {
+          dst: in_bounds,
+          op: IrBinOp::Uge,
+          operand_ty: IrType::Usize,
+          lhs: rem,
+          rhs: w_loc,
+        });
+        self.terminate(Terminator::Branch {
+          cond: in_bounds,
+          then_bb: ok_bb,
+          else_bb: fail_bb,
+        });
+        self.cur_bb = fail_bb;
+        let msg = self.module.intern_string("SoaVec SIMD store index out of bounds");
+        self.emit(IrInst::ContractTrap { msg });
+        self.terminate_trap("SoaVec SIMD store index out of bounds");
+        self.cur_bb = ok_bb;
+        let uniq = self.new_local(IrType::SoaVecPtr);
+        self.emit(IrInst::SoaEnsureUnique { dst: uniq, vec });
+        let col_ptr = self.new_local(IrType::SoaColPtr);
+        self.emit(IrInst::SoaColPtr {
+          dst: col_ptr,
+          vec: uniq,
+          col,
+        });
+        self.emit(IrInst::SoaColStoreSimd {
+          col_ptr,
+          idx,
+          val,
+          ty,
+        });
+        Some(uniq)
+      }
 
       // ===== BitSet =====
       IntrinsicOp::BitSetNew => {

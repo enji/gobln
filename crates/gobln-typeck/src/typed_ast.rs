@@ -275,6 +275,8 @@ pub enum IntrinsicOp {
   SoaSwapRemove,
   SoaColGet(u32),
   SoaColSet(u32),
+  SoaColLoadSimd(u32),
+  SoaColStoreSimd(u32),
   NonEmptyNew,
   NonEmptyFromVec,
   NonEmptyHead,

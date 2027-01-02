@@ -83,6 +83,10 @@ fn collect_non_call_func_refs(module: &IrModule) -> HashSet<FuncId> {
           | IrInst::SoaSwapRemove { .. }
           | IrInst::SoaColGet { .. }
           | IrInst::SoaColSet { .. }
+          | IrInst::SoaEnsureUnique { .. }
+          | IrInst::SoaColPtr { .. }
+          | IrInst::SoaColLoadSimd { .. }
+          | IrInst::SoaColStoreSimd { .. }
           | IrInst::SoaColLoad { .. }
           | IrInst::SoaColStore { .. }
           | IrInst::IndexAddNuw { .. }

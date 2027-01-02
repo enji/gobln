@@ -9032,6 +9032,10 @@ impl<'a> WasmEmitter<'a> {
       | IrInst::SoaSwapRemove { .. }
       | IrInst::SoaColGet { .. }
       | IrInst::SoaColSet { .. }
+      | IrInst::SoaEnsureUnique { .. }
+      | IrInst::SoaColPtr { .. }
+      | IrInst::SoaColLoadSimd { .. }
+      | IrInst::SoaColStoreSimd { .. }
       | IrInst::SoaMapCol { .. } => {
         f.instruction(&Instruction::Unreachable);
       }
@@ -11482,6 +11486,9 @@ fn inst_def_for_hoist(inst: &IrInst) -> Option<LocalId> {
     | IrInst::SoaSwapRemove { dst, .. }
     | IrInst::SoaColGet { dst, .. }
     | IrInst::SoaColSet { dst, .. }
+    | IrInst::SoaEnsureUnique { dst, .. }
+    | IrInst::SoaColPtr { dst, .. }
+    | IrInst::SoaColLoadSimd { dst, .. }
     | IrInst::SoaMapCol { dst, .. }
     | IrInst::SoaFusedMapCol { dst, .. }
     | IrInst::SoaFusedFold { dst, .. }

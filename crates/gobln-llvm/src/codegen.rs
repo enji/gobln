@@ -1172,7 +1172,8 @@ declare i64 @gob_hob_wake(ptr, ptr)
         continue;
       }
       let lt = llvm_ty(ty);
-      let _ = writeln!(self.out, "  %l{idx} = alloca {lt}, align 8");
+      let al = native_align(ty).max(8);
+      let _ = writeln!(self.out, "  %l{idx} = alloca {lt}, align {al}");
       if let IrType::InlineArray(aid) = ty {
         let alayout = &self.ir.inline_arrays[aid.0 as usize];
         let elem_sz = native_container_elem_size(alayout.elem_ty);
@@ -6076,6 +6077,54 @@ declare i64 @gob_hob_wake(ptr, ptr)
           "  {t} = call ptr @gob_soa_col_set(ptr {v}, i64 {col}, i64 {ix}, i64 {packed})"
         );
         self.store_local(ir_fn, *dst, &t);
+      }
+      IrInst::SoaEnsureUnique { dst, vec } => {
+        let v = self.load_local(ir_fn, *vec);
+        let (uniq, _len) = self.emit_soa_ensure_unique_preserving_len(&v);
+        self.store_local(ir_fn, *dst, &uniq);
+      }
+      IrInst::SoaColPtr { dst, vec, col } => {
+        let v = self.load_local(ir_fn, *vec);
+        let t = self.tmp();
+        let _ = writeln!(self.out, "  {t} = call ptr @gob_soa_col_ptr(ptr {v}, i64 {col})");
+        self.store_local(ir_fn, *dst, &t);
+      }
+      IrInst::SoaColLoadSimd {
+        dst,
+        col_ptr,
+        idx,
+        ty,
+      } => {
+        let cp = self.load_local(ir_fn, *col_ptr);
+        let ix = self.load_as_i64(ir_fn, *idx);
+        let (elt, vt, al) = if *ty == IrType::F32x4 {
+          ("float", "<4 x float>", 4)
+        } else {
+          ("double", "<2 x double>", 8)
+        };
+        let ep = self.tmp();
+        let val = self.tmp();
+        let _ = writeln!(self.out, "  {ep} = getelementptr {elt}, ptr {cp}, i64 {ix}");
+        let _ = writeln!(self.out, "  {val} = load {vt}, ptr {ep}, align {al}");
+        self.store_local(ir_fn, *dst, &val);
+      }
+      IrInst::SoaColStoreSimd {
+        col_ptr,
+        idx,
+        val,
+        ty,
+      } => {
+        let cp = self.load_local(ir_fn, *col_ptr);
+        let ix = self.load_as_i64(ir_fn, *idx);
+        let vv = self.load_local(ir_fn, *val);
+        let (elt, vt, al) = if *ty == IrType::F32x4 {
+          ("float", "<4 x float>", 4)
+        } else {
+          ("double", "<2 x double>", 8)
+        };
+        let ep = self.tmp();
+        let _ = writeln!(self.out, "  {ep} = getelementptr {elt}, ptr {cp}, i64 {ix}");
+        let _ = writeln!(self.out, "  store {vt} {vv}, ptr {ep}, align {al}");
       }
       IrInst::SoaMapCol {
         dst,

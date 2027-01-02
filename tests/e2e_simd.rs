@@ -315,3 +315,193 @@ fn main() with(Console) {
     );
   }
 }
+
+fn run_native_raw(tag: &str, src: &str) -> std::process::Output {
+  let dir = fresh_temp_dir(tag);
+  let file = dir.join("main.gob");
+  std::fs::write(&file, src).expect("write src");
+  let out = Command::new(gob_bin())
+    .args(["exec", "--target", "native", file.to_str().unwrap()])
+    .output()
+    .expect("run gob exec --target native");
+  let _ = std::fs::remove_dir_all(&dir);
+  out
+}
+
+#[test]
+fn soa_col_load_store_simd_aligned_unaligned_and_cow() {
+  let src = r#"
+type Elem = (x: f32, y: f64);
+
+fn main() with(Console) {
+  let s0: SoaVec[Elem] = soa::with_capacity[Elem](8usize);
+  let s = (0usize..8usize).fold(s0, |acc, i| {
+    acc.push(Elem(i as f32, (i * 10usize) as f64))
+  });
+
+  // Aligned & unaligned loads.
+  let f0 = s.col_load_f32x4(s.x, 0usize);
+  let f1 = s.col_load_f32x4(s.x, 1usize);
+  let f3 = s.col_load_f32x4(s.x, 3usize);
+  let f4 = s.col_load_f32x4(s.x, 4usize);
+
+  let d0 = s.col_load_f64x2(s.y, 0usize);
+  let d1 = s.col_load_f64x2(s.y, 1usize);
+  let d2 = s.col_load_f64x2(s.y, 2usize);
+  let d3 = s.col_load_f64x2(s.y, 3usize);
+
+  // CoW stores on shared `s` (rc > 1) at unaligned indices must NOT mutate `s`.
+  let s_f = s.col_store_f32x4(s.x, 1usize, f32x4::new(100.0f32, 101.0f32, 102.0f32, 103.0f32));
+  let s_d = s_f.col_store_f64x2(s_f.y, 3usize, f64x2::new(300.0f64, 301.0f64));
+  let s_a = s_d.col_store_f32x4(s_d.x, 4usize, f32x4::splat(77.0f32));
+  let s_b = s_a.col_store_f64x2(s_a.y, 0usize, f64x2::new(-5.0f64, -6.0f64));
+
+  // Confirm `s` is untouched (CoW).
+  let orig_f = s.col_load_f32x4(s.x, 1usize);
+  let orig_d = s.col_load_f64x2(s.y, 3usize);
+
+  println("{f0.lane(0)} {f0.lane(3)} {f1.lane(0)} {f1.lane(3)} {f3.lane(0)} {f4.lane(3)} | {d0.lane(0)} {d0.lane(1)} {d1.lane(0)} {d2.lane(1)} {d3.lane(0)} {d3.lane(1)} | {orig_f.lane(0)} {orig_f.lane(3)} {orig_d.lane(0)} {orig_d.lane(1)} | {s_b.x[0]} {s_b.x[1]} {s_b.x[3]} {s_b.x[4]} {s_b.x[7]} | {s_b.y[0]} {s_b.y[1]} {s_b.y[3]} {s_b.y[4]}");
+}
+"#;
+  let ir_src = r#"
+type Elem = (x: f32, y: f64);
+fn ld_f32(s: SoaVec[Elem], i: usize) -> f32x4 { s.col_load_f32x4(s.x, i) }
+fn st_f32(s: SoaVec[Elem], i: usize, v: f32x4) -> SoaVec[Elem] { s.col_store_f32x4(s.x, i, v) }
+fn ld_f64(s: SoaVec[Elem], i: usize) -> f64x2 { s.col_load_f64x2(s.y, i) }
+fn st_f64(s: SoaVec[Elem], i: usize, v: f64x2) -> SoaVec[Elem] { s.col_store_f64x2(s.y, i, v) }
+fn main() {
+  let s: SoaVec[Elem] = soa::with_capacity[Elem](8usize);
+  let s1 = st_f32(s, 1usize, ld_f32(s, 0usize));
+  let _ = st_f64(s1, 1usize, ld_f64(s1, 0usize));
+}
+"#;
+  let ast = parse_source("soa_simd.gob", ir_src).expect("parse ok");
+  let typed = check_program("soa_simd.gob", ir_src, &ast).expect("typeck ok");
+  let ir = lower_program(&typed);
+  let ll = emit_llvm_ir(&ir, EmitMode::Executable);
+
+  assert!(ll.contains("alloca <4 x float>, align 16"), "SIMD stack local must be 16-byte aligned");
+  assert!(ll.contains("alloca <2 x double>, align 16"), "SIMD stack local must be 16-byte aligned");
+  assert!(ll.contains("getelementptr float, ptr"), "missing float GEP");
+  assert!(ll.contains("load <4 x float>, ptr") && ll.contains(", align 4"), "missing align 4 f32x4 load");
+  assert!(ll.contains("store <4 x float>") && ll.contains(", align 4"), "missing align 4 f32x4 store");
+  assert!(ll.contains("getelementptr double, ptr"), "missing double GEP");
+  assert!(ll.contains("load <2 x double>, ptr") && ll.contains(", align 8"), "missing align 8 f64x2 load");
+  assert!(ll.contains("store <2 x double>") && ll.contains(", align 8"), "missing align 8 f64x2 store");
+  assert!(
+    !ll.contains("call i64 @gob_soa_col_get(") && !ll.contains("call ptr @gob_soa_col_set("),
+    "SIMD SoaVec ops must bypass 64-bit gob_soa_col_get/set"
+  );
+  assert!(!ll.contains("pack_to_i64"), "unexpected pack_to_i64 in LLVM IR");
+  assert!(!ll.contains("call ptr @gob_soa_push_value("), "SIMD SoaVec ops must not call gob_soa_push_value");
+
+  let expected = "0.0 3.0 1.0 4.0 3.0 7.0 | 0.0 10.0 10.0 30.0 30.0 40.0 | 1.0 4.0 30.0 40.0 | 0.0 100.0 102.0 77.0 77.0 | -5.0 -6.0 300.0 301.0";
+  assert_eq!(run_native("soa_simd_native", src), expected);
+}
+
+#[test]
+fn soa_col_simd_oob_traps() {
+  for (tag, src) in [
+    (
+      "f32x4_load_oob",
+      r#"
+type Elem = (x: f32, y: f64);
+fn main() with(Console) {
+  let s0: SoaVec[Elem] = soa::with_capacity[Elem](4usize);
+  let s = (0usize..4usize).fold(s0, |acc, i| acc.push(Elem(i as f32, i as f64)));
+  let v = s.col_load_f32x4(s.x, 1usize);
+  println("{v.lane(0)}");
+}
+"#,
+    ),
+    (
+      "f32x4_store_oob",
+      r#"
+type Elem = (x: f32, y: f64);
+fn main() with(Console) {
+  let s0: SoaVec[Elem] = soa::with_capacity[Elem](4usize);
+  let s = (0usize..4usize).fold(s0, |acc, i| acc.push(Elem(i as f32, i as f64)));
+  let s2 = s.col_store_f32x4(s.x, 1usize, f32x4::splat(1.0f32));
+  println("{s2.x[0]}");
+}
+"#,
+    ),
+    (
+      "f64x2_load_oob",
+      r#"
+type Elem = (x: f32, y: f64);
+fn main() with(Console) {
+  let s0: SoaVec[Elem] = soa::with_capacity[Elem](4usize);
+  let s = (0usize..4usize).fold(s0, |acc, i| acc.push(Elem(i as f32, i as f64)));
+  let v = s.col_load_f64x2(s.y, 3usize);
+  println("{v.lane(0)}");
+}
+"#,
+    ),
+    (
+      "f64x2_store_oob",
+      r#"
+type Elem = (x: f32, y: f64);
+fn main() with(Console) {
+  let s0: SoaVec[Elem] = soa::with_capacity[Elem](4usize);
+  let s = (0usize..4usize).fold(s0, |acc, i| acc.push(Elem(i as f32, i as f64)));
+  let s2 = s.col_store_f64x2(s.y, 3usize, f64x2::splat(1.0f64));
+  println("{s2.y[0]}");
+}
+"#,
+    ),
+    (
+      "empty_load_oob",
+      r#"
+type Elem = (x: f32, y: f64);
+fn main() with(Console) {
+  let s: SoaVec[Elem] = soa::with_capacity[Elem](0usize);
+  let v = s.col_load_f32x4(s.x, 0usize);
+  println("{v.lane(0)}");
+}
+"#,
+    ),
+  ] {
+    let out = run_native_raw(tag, src);
+    assert!(!out.status.success(), "expected OOB trap for `{tag}`");
+  }
+}
+
+#[test]
+fn soa_col_simd_rejects_mismatched_col_and_receiver() {
+  let cases = [
+    (
+      "col_load_f32x4 on f64 col",
+      r#"
+type Elem = (x: f32, y: f64);
+fn bad(s: SoaVec[Elem]) -> f32x4 { s.col_load_f32x4(s.y, 0usize) }
+"#,
+    ),
+    (
+      "col_load_f64x2 on f32 col",
+      r#"
+type Elem = (x: f32, y: f64);
+fn bad(s: SoaVec[Elem]) -> f64x2 { s.col_load_f64x2(s.x, 0usize) }
+"#,
+    ),
+    (
+      "col_store_f32x4 on f64 col",
+      r#"
+type Elem = (x: f32, y: f64);
+fn bad(s: SoaVec[Elem], v: f32x4) -> SoaVec[Elem] { s.col_store_f32x4(s.y, 0usize, v) }
+"#,
+    ),
+    (
+      "col from different SoaVec",
+      r#"
+type Elem = (x: f32, y: f64);
+fn bad(a: SoaVec[Elem], b: SoaVec[Elem]) -> f32x4 { a.col_load_f32x4(b.x, 0usize) }
+"#,
+    ),
+  ];
+  for (label, src) in cases {
+    let ast = parse_source("soa_simd_err.gob", src).expect("parse ok");
+    let err = check_program("soa_simd_err.gob", src, &ast);
+    assert!(err.is_err(), "expected type error for `{label}`:\n{src}");
+  }
+}

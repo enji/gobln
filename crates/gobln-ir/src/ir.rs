@@ -1286,6 +1286,31 @@ pub enum IrInst {
     val: LocalId,
     elem_ty: IrType,
   },
+  /// CoW uniqueness check/clone on `SoaVec[T]`, consuming `vec` and returning unique `dst`.
+  SoaEnsureUnique {
+    dst: LocalId,
+    vec: LocalId,
+  },
+  /// Borrowed raw 32-byte aligned column buffer pointer lookup on `SoaVec[T]`.
+  SoaColPtr {
+    dst: LocalId,
+    vec: LocalId,
+    col: u32,
+  },
+  /// Unaligned 128-bit SIMD load from a scalar `f32`/`f64` `SoaVec` column buffer (bounds-checked before call).
+  SoaColLoadSimd {
+    dst: LocalId,
+    col_ptr: LocalId,
+    idx: LocalId,
+    ty: IrType,
+  },
+  /// Unaligned 128-bit SIMD store into a unique scalar `f32`/`f64` `SoaVec` column buffer (bounds-checked + CoW before call).
+  SoaColStoreSimd {
+    col_ptr: LocalId,
+    idx: LocalId,
+    val: LocalId,
+    ty: IrType,
+  },
   /// FBIP vectorized column update: `s.<dst_col>[i] = f(s.<dst_col>[i], s.<src_col>[i], captures...)`
   /// over `0..s.len()`, dispatched to the outlined `func` loop (hoisted length guard, unchecked body).
   SoaMapCol {

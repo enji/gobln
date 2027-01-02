@@ -13445,6 +13445,162 @@ impl<'a> TypeChecker<'a> {
           ))
         }
       }
+      "col_load_f32x4" | "col_load_f64x2" => {
+        if !self.check_arity(name, args, 3, span) {
+          return Some(self.err_expr(span));
+        }
+        let s = self.check_expr(&args[0], None);
+        let Ty::SoaVec(elem) = self.resolve_ty(&s.ty) else {
+          return Some(err(
+            self,
+            format!("`{name}` expects `SoaVec[T]` receiver, found `{}`", self.ty_str(&s.ty)),
+          ));
+        };
+        let Ty::Struct(sid) = self.resolve_ty(&elem) else {
+          return Some(err(
+            self,
+            format!("`{name}` expects `SoaVec[Struct]`, found `{}`", self.ty_str(&s.ty)),
+          ));
+        };
+        let c = self.check_expr(&args[1], None);
+        let Ty::SoaCol(col_sid, fidx) = self.resolve_ty(&c.ty) else {
+          return Some(err(
+            self,
+            format!(
+              "`{name}` expects a `SoaVec[T]` column handle `s.field`, found `{}`",
+              self.ty_str(&c.ty)
+            ),
+          ));
+        };
+        let col_vec = match &c.kind {
+          TypedExprKind::SoaColAccess { vec, .. } => vec.as_ref(),
+          _ => return Some(self.err_expr(span)),
+        };
+        if col_sid != sid {
+          return Some(err(
+            self,
+            format!("`{name}` column handle belongs to a different `SoaVec` struct type"),
+          ));
+        }
+        if let (TypedExprKind::Var(a), TypedExprKind::Var(b)) = (&s.kind, &col_vec.kind)
+          && a != b
+        {
+          return Some(err(
+            self,
+            format!("`{name}` column `{b}.*` does not belong to receiver `{a}`"),
+          ));
+        }
+        let (want_lane, ret_ty) = if name == "col_load_f32x4" {
+          (Ty::F32, Ty::F32x4)
+        } else {
+          (Ty::F64, Ty::F64x2)
+        };
+        let fty = self
+          .structs
+          .get(sid.0)
+          .and_then(|st| st.fields.get(fidx as usize))
+          .map(|(_, t)| self.resolve_ty(t))
+          .unwrap_or(Ty::Error);
+        if fty != Ty::Error && fty != want_lane {
+          return Some(err(
+            self,
+            format!(
+              "`{name}` requires column element type `{}`, found `{}`",
+              self.ty_str(&want_lane),
+              self.ty_str(&fty)
+            ),
+          ));
+        }
+        let idx = self.check_expr(&args[2], Some(&Ty::Usize));
+        self.expect_ty_match(&Ty::Usize, &idx.ty, idx.span, "`SoaVec` SIMD column index");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::SoaColLoadSimd(fidx),
+            args: vec![s, idx],
+          },
+          ty: ret_ty,
+          span,
+        })
+      }
+      "col_store_f32x4" | "col_store_f64x2" => {
+        if !self.check_arity(name, args, 4, span) {
+          return Some(self.err_expr(span));
+        }
+        let s = self.check_expr(&args[0], None);
+        let Ty::SoaVec(elem) = self.resolve_ty(&s.ty) else {
+          return Some(err(
+            self,
+            format!("`{name}` expects `SoaVec[T]` receiver, found `{}`", self.ty_str(&s.ty)),
+          ));
+        };
+        let Ty::Struct(sid) = self.resolve_ty(&elem) else {
+          return Some(err(
+            self,
+            format!("`{name}` expects `SoaVec[Struct]`, found `{}`", self.ty_str(&s.ty)),
+          ));
+        };
+        let c = self.check_expr(&args[1], None);
+        let Ty::SoaCol(col_sid, fidx) = self.resolve_ty(&c.ty) else {
+          return Some(err(
+            self,
+            format!(
+              "`{name}` expects a `SoaVec[T]` column handle `s.field`, found `{}`",
+              self.ty_str(&c.ty)
+            ),
+          ));
+        };
+        let col_vec = match &c.kind {
+          TypedExprKind::SoaColAccess { vec, .. } => vec.as_ref(),
+          _ => return Some(self.err_expr(span)),
+        };
+        if col_sid != sid {
+          return Some(err(
+            self,
+            format!("`{name}` column handle belongs to a different `SoaVec` struct type"),
+          ));
+        }
+        if let (TypedExprKind::Var(a), TypedExprKind::Var(b)) = (&s.kind, &col_vec.kind)
+          && a != b
+        {
+          return Some(err(
+            self,
+            format!("`{name}` column `{b}.*` does not belong to receiver `{a}`"),
+          ));
+        }
+        let (want_lane, want_val) = if name == "col_store_f32x4" {
+          (Ty::F32, Ty::F32x4)
+        } else {
+          (Ty::F64, Ty::F64x2)
+        };
+        let fty = self
+          .structs
+          .get(sid.0)
+          .and_then(|st| st.fields.get(fidx as usize))
+          .map(|(_, t)| self.resolve_ty(t))
+          .unwrap_or(Ty::Error);
+        if fty != Ty::Error && fty != want_lane {
+          return Some(err(
+            self,
+            format!(
+              "`{name}` requires column element type `{}`, found `{}`",
+              self.ty_str(&want_lane),
+              self.ty_str(&fty)
+            ),
+          ));
+        }
+        let idx = self.check_expr(&args[2], Some(&Ty::Usize));
+        self.expect_ty_match(&Ty::Usize, &idx.ty, idx.span, "`SoaVec` SIMD column index");
+        let val = self.check_expr(&args[3], Some(&want_val));
+        self.expect_ty_match(&want_val, &val.ty, val.span, "`SoaVec` SIMD store value");
+        Some(TypedExpr {
+          kind: TypedExprKind::IntrinsicCall {
+            op: IntrinsicOp::SoaColStoreSimd(fidx),
+            args: vec![s, idx, val],
+          },
+          ty: Ty::SoaVec(Box::new(Ty::Struct(sid))),
+          span,
+        })
+      }
       "soa::get" => {
         if !self.check_arity(name, args, 2, span) {
           return Some(self.err_expr(span));

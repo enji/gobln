@@ -514,6 +514,9 @@ fn insert_rc_for_fn(
         IrInst::FfiVecDataPtr { dst, vec } => {
           raw_ptr_owners.insert(*dst, *vec);
         }
+        IrInst::SoaColPtr { dst, vec, .. } => {
+          raw_ptr_owners.insert(*dst, *vec);
+        }
         IrInst::Copy { dst, src } => {
           if let Some(&owner) = raw_ptr_owners.get(src) {
             raw_ptr_owners.insert(*dst, owner);
@@ -1058,6 +1061,9 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
     | IrInst::SoaSwapRemove { dst, .. }
     | IrInst::SoaColGet { dst, .. }
     | IrInst::SoaColSet { dst, .. }
+    | IrInst::SoaEnsureUnique { dst, .. }
+    | IrInst::SoaColPtr { dst, .. }
+    | IrInst::SoaColLoadSimd { dst, .. }
     | IrInst::SoaMapCol { dst, .. }
     | IrInst::SoaFusedMapCol { dst, .. }
     | IrInst::SoaFusedFold { dst, .. }
@@ -1147,6 +1153,7 @@ pub(crate) fn inst_def(inst: &IrInst) -> Option<LocalId> {
     | IrInst::BigIntToU64 { .. }
     | IrInst::SqliteClose { .. }
     | IrInst::PgClose { .. }
+    | IrInst::SoaColStoreSimd { .. }
     | IrInst::HobDestroy { .. } => None,
   }
 }
@@ -1183,6 +1190,7 @@ pub(crate) fn inst_consumed_uses_non_call(inst: &IrInst) -> Vec<LocalId> {
     IrInst::SoaPush { vec, .. }
     | IrInst::SoaSwapRemove { vec, .. }
     | IrInst::SoaColSet { vec, .. }
+    | IrInst::SoaEnsureUnique { vec, .. }
     | IrInst::SoaMapCol { vec, .. } => vec![*vec],
     IrInst::SoaFusedMapCol { dst_vec, .. } => vec![*dst_vec],
     IrInst::BitSetInsert { bs, .. } | IrInst::BitSetRemove { bs, .. } => vec![*bs],
@@ -1246,7 +1254,9 @@ fn inst_borrowed_uses(inst: &IrInst, callee_borrows: &[Vec<bool>]) -> Vec<LocalI
     IrInst::SimdBinOp { lhs, rhs, .. } => vec![*lhs, *rhs],
     IrInst::SimdFma { a, b, c, .. } => vec![*a, *b, *c],
     IrInst::UnOp { operand, .. } => vec![*operand],
-    IrInst::SoaLen { vec, .. } | IrInst::SoaColGet { vec, .. } => vec![*vec],
+    IrInst::SoaLen { vec, .. } | IrInst::SoaColGet { vec, .. } | IrInst::SoaColPtr { vec, .. } => vec![*vec],
+    IrInst::SoaColLoadSimd { col_ptr, idx, .. } => vec![*col_ptr, *idx],
+    IrInst::SoaColStoreSimd { col_ptr, idx, val, .. } => vec![*col_ptr, *idx, *val],
     IrInst::SoaWithCapacity { cap, .. } => vec![*cap],
     IrInst::IndexAddNuw { lhs, rhs, .. } => vec![*lhs, *rhs],
     IrInst::SoaColLoad { ptr, index, .. } => vec![*ptr, *index],

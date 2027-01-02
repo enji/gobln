@@ -449,6 +449,7 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
     | IrInst::SoaSwapRemove { .. }
     | IrInst::SoaColGet { .. }
     | IrInst::SoaColSet { .. }
+    | IrInst::SoaEnsureUnique { .. }
     | IrInst::SoaMapCol { .. }
     | IrInst::SoaFusedMapCol { .. } => t.union(a),
     IrInst::SoaFusedFold { .. } => t,
@@ -459,7 +460,8 @@ pub fn inst_local_effect_flags(inst: &IrInst) -> FnEffectFlags {
     // In-place mutations / RC ops
     IrInst::VecDataPtr { .. } | IrInst::VecGetUnchecked { .. } => FnEffectFlags::empty(),
     IrInst::VecSetUnchecked { .. } => e,
-    IrInst::SoaColStore { .. } => e,
+    IrInst::SoaColStore { .. } | IrInst::SoaColStoreSimd { .. } => e,
+    IrInst::SoaColPtr { .. } | IrInst::SoaColLoadSimd { .. } => FnEffectFlags::empty(),
     IrInst::StructSetInPlace { .. }
     | IrInst::SliceViewSet { .. }
     | IrInst::VecDropElems { .. }
@@ -996,6 +998,20 @@ pub fn visit_inst_locals_mut(inst: &mut IrInst, mut f: impl FnMut(&mut LocalId, 
       f(index, false);
       f(val, false);
       f(dst, true);
+    }
+    IrInst::SoaEnsureUnique { dst, vec } | IrInst::SoaColPtr { dst, vec, .. } => {
+      f(vec, false);
+      f(dst, true);
+    }
+    IrInst::SoaColLoadSimd { dst, col_ptr, idx, .. } => {
+      f(col_ptr, false);
+      f(idx, false);
+      f(dst, true);
+    }
+    IrInst::SoaColStoreSimd { col_ptr, idx, val, .. } => {
+      f(col_ptr, false);
+      f(idx, false);
+      f(val, false);
     }
     IrInst::SoaMapCol {
       dst, vec, capture_args, ..
