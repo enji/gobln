@@ -1815,8 +1815,10 @@ impl<'a> Parser<'a> {
           "f32" => PrimType::F32,
           "f64" => PrimType::F64,
           "f32x4" => PrimType::F32x4,
+          "f32x8" => PrimType::F32x8,
           "f64x2" => PrimType::F64x2,
           "boolx4" => PrimType::Boolx4,
+          "boolx8" => PrimType::Boolx8,
           "boolx2" => PrimType::Boolx2,
           "bool" => PrimType::Bool,
           "char" => PrimType::Char,
@@ -1824,7 +1826,7 @@ impl<'a> Parser<'a> {
             let diag = self
               .error(E0101_UNEXPECTED_TOKEN, format!("unknown primitive type `{name}`"), cur.span)
               .with_expected(
-                "a valid type (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `f32x4`, `f64x2`, `boolx4`, `boolx2`, `bool`, `char`, `String`, `()`, or `PascalCase`)",
+                "a valid type (`i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `usize`, `f32`, `f64`, `f32x4`, `f32x8`, `f64x2`, `boolx4`, `boolx8`, `boolx2`, `bool`, `char`, `String`, `()`, or `PascalCase`)",
               )
               .with_actual(name);
             self.diagnostics.push(diag);
@@ -2215,7 +2217,7 @@ impl<'a> Parser<'a> {
       TokenKind::LowerIdent(s) => {
         matches!(
           s.as_str(),
-          "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "usize" | "f32" | "f64" | "f32x4" | "f64x2" | "boolx4" | "boolx2" | "bool" | "char"
+          "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "usize" | "f32" | "f64" | "f32x4" | "f32x8" | "f64x2" | "boolx4" | "boolx8" | "boolx2" | "bool" | "char"
         ) && matches!(self.peek_kind(2), TokenKind::RBracket | TokenKind::Comma)
       }
       TokenKind::UpperIdent(s) => {

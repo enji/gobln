@@ -94,10 +94,14 @@ pub enum IrType {
   F64,
   /// Concrete 16-byte aligned 4-lane `f32` SIMD vector (`<4 x float>` / `v128`).
   F32x4,
+  /// Concrete 32-byte aligned 8-lane `f32` SIMD vector (`<8 x float>` / 2x `v128`).
+  F32x8,
   /// Concrete 16-byte aligned 2-lane `f64` SIMD vector (`<2 x double>` / `v128`).
   F64x2,
   /// Opaque 4-lane SIMD comparison mask (`<4 x i1>` on LLVM / `v128` on Wasm).
   Boolx4,
+  /// Opaque 8-lane SIMD comparison mask (`<8 x i1>` on LLVM / 2x `v128` on Wasm).
+  Boolx8,
   /// Opaque 2-lane SIMD comparison mask (`<2 x i1>` on LLVM / `v128` on Wasm).
   Boolx2,
   Bool,
@@ -208,8 +212,10 @@ impl IrType {
       | Self::F32
       | Self::F64
       | Self::F32x4
+      | Self::F32x8
       | Self::F64x2
       | Self::Boolx4
+      | Self::Boolx8
       | Self::Boolx2
       | Self::Bool
       | Self::EnumScalar(_)
@@ -228,6 +234,7 @@ impl IrType {
       Self::U8 => 1,
       Self::I64 | Self::U64 | Self::Usize | Self::F64 | Self::FnPtr => 8,
       Self::F32x4 | Self::F64x2 | Self::Boolx4 | Self::Boolx2 => 16,
+      Self::F32x8 | Self::Boolx8 => 32,
       Self::I32
       | Self::U16
       | Self::U32
@@ -266,6 +273,7 @@ impl IrType {
       Self::Unit | Self::U8 => 1,
       Self::I64 | Self::U64 | Self::Usize | Self::F64 | Self::FnPtr => 8,
       Self::F32x4 | Self::F64x2 | Self::Boolx4 | Self::Boolx2 => 16,
+      Self::F32x8 | Self::Boolx8 => 32,
       _ => 4,
     }
   }
@@ -1410,7 +1418,7 @@ pub enum IrInst {
     ty: IrType,
   },
 
-  // ===== Concrete SIMD (`f32x4` / `f64x2`) =====
+  // ===== Concrete SIMD (`f32x4` / `f32x8` / `f64x2`) =====
   SimdSplat {
     dst: LocalId,
     val: LocalId,

@@ -6097,10 +6097,11 @@ declare i64 @gob_hob_wake(ptr, ptr)
       } => {
         let cp = self.load_local(ir_fn, *col_ptr);
         let ix = self.load_as_i64(ir_fn, *idx);
-        let (elt, vt, al) = if *ty == IrType::F32x4 {
-          ("float", "<4 x float>", 4)
-        } else {
-          ("double", "<2 x double>", 8)
+        let (elt, vt, al) = match *ty {
+          IrType::F32x4 => ("float", "<4 x float>", 4),
+          IrType::F32x8 => ("float", "<8 x float>", 4),
+          IrType::F64x2 => ("double", "<2 x double>", 8),
+          _ => unreachable!("unexpected SIMD type in SoaColLoadSimd: {ty:?}"),
         };
         let ep = self.tmp();
         let val = self.tmp();
@@ -6117,10 +6118,11 @@ declare i64 @gob_hob_wake(ptr, ptr)
         let cp = self.load_local(ir_fn, *col_ptr);
         let ix = self.load_as_i64(ir_fn, *idx);
         let vv = self.load_local(ir_fn, *val);
-        let (elt, vt, al) = if *ty == IrType::F32x4 {
-          ("float", "<4 x float>", 4)
-        } else {
-          ("double", "<2 x double>", 8)
+        let (elt, vt, al) = match *ty {
+          IrType::F32x4 => ("float", "<4 x float>", 4),
+          IrType::F32x8 => ("float", "<8 x float>", 4),
+          IrType::F64x2 => ("double", "<2 x double>", 8),
+          _ => unreachable!("unexpected SIMD type in SoaColStoreSimd: {ty:?}"),
         };
         let ep = self.tmp();
         let _ = writeln!(self.out, "  {ep} = getelementptr {elt}, ptr {cp}, i64 {ix}");
@@ -6454,10 +6456,11 @@ declare i64 @gob_hob_wake(ptr, ptr)
       }
       IrInst::SimdSplat { dst, val, ty } => {
         let v = self.load_local(ir_fn, *val);
-        let (vt, elt, n) = if *ty == IrType::F32x4 {
-          ("<4 x float>", "float", 4)
-        } else {
-          ("<2 x double>", "double", 2)
+        let (vt, elt, n) = match *ty {
+          IrType::F32x4 => ("<4 x float>", "float", 4),
+          IrType::F32x8 => ("<8 x float>", "float", 8),
+          IrType::F64x2 => ("<2 x double>", "double", 2),
+          _ => unreachable!("unexpected SIMD type in SimdSplat: {ty:?}"),
         };
         let t0 = self.tmp();
         let t = self.tmp();
@@ -6469,10 +6472,11 @@ declare i64 @gob_hob_wake(ptr, ptr)
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::SimdNew { dst, lanes, ty } => {
-        let (vt, elt) = if *ty == IrType::F32x4 {
-          ("<4 x float>", "float")
-        } else {
-          ("<2 x double>", "double")
+        let (vt, elt) = match *ty {
+          IrType::F32x4 => ("<4 x float>", "float"),
+          IrType::F32x8 => ("<8 x float>", "float"),
+          IrType::F64x2 => ("<2 x double>", "double"),
+          _ => unreachable!("unexpected SIMD type in SimdNew: {ty:?}"),
         };
         let mut cur = "poison".to_string();
         for (i, &lid) in lanes.iter().enumerate() {
@@ -6504,10 +6508,11 @@ declare i64 @gob_hob_wake(ptr, ptr)
       } => {
         let l = self.load_local(ir_fn, *lhs);
         let r = self.load_local(ir_fn, *rhs);
-        let (vt, suf) = if *ty == IrType::F32x4 {
-          ("<4 x float>", "v4f32")
-        } else {
-          ("<2 x double>", "v2f64")
+        let (vt, suf) = match *ty {
+          IrType::F32x4 => ("<4 x float>", "v4f32"),
+          IrType::F32x8 => ("<8 x float>", "v8f32"),
+          IrType::F64x2 => ("<2 x double>", "v2f64"),
+          _ => unreachable!("unexpected SIMD type in SimdBinOp: {ty:?}"),
         };
         let t = self.tmp();
         match op {
@@ -6534,10 +6539,11 @@ declare i64 @gob_hob_wake(ptr, ptr)
       }
       IrInst::SimdUnOp { dst, op, val, ty } => {
         let vv = self.load_local(ir_fn, *val);
-        let (vt, elt, suf, n) = if *ty == IrType::F32x4 {
-          ("<4 x float>", "float", "v4f32", 4)
-        } else {
-          ("<2 x double>", "double", "v2f64", 2)
+        let (vt, elt, suf, n) = match *ty {
+          IrType::F32x4 => ("<4 x float>", "float", "v4f32", 4),
+          IrType::F32x8 => ("<8 x float>", "float", "v8f32", 8),
+          IrType::F64x2 => ("<2 x double>", "double", "v2f64", 2),
+          _ => unreachable!("unexpected SIMD type in SimdUnOp: {ty:?}"),
         };
         let sq = self.tmp();
         let _ = writeln!(self.out, "  {sq} = call {vt} @llvm.sqrt.{suf}({vt} {vv})");
@@ -6554,7 +6560,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
               self.out,
               "  {ones} = shufflevector {vt} {one0}, {vt} poison, <{n} x i32> zeroinitializer"
             );
-            if *ty == IrType::F32x4 && is_x86_64_target() {
+            if matches!(*ty, IrType::F32x4 | IrType::F32x8) && is_x86_64_target() {
               let _ = writeln!(self.out, "  {t} = fdiv arcp afn {vt} {ones}, {sq}");
             } else {
               let _ = writeln!(self.out, "  {t} = fdiv {vt} {ones}, {sq}");
@@ -6567,10 +6573,11 @@ declare i64 @gob_hob_wake(ptr, ptr)
         let av = self.load_local(ir_fn, *a);
         let bv = self.load_local(ir_fn, *b);
         let cv = self.load_local(ir_fn, *c);
-        let (vt, suf) = if *ty == IrType::F32x4 {
-          ("<4 x float>", "v4f32")
-        } else {
-          ("<2 x double>", "v2f64")
+        let (vt, suf) = match *ty {
+          IrType::F32x4 => ("<4 x float>", "v4f32"),
+          IrType::F32x8 => ("<8 x float>", "v8f32"),
+          IrType::F64x2 => ("<2 x double>", "v2f64"),
+          _ => unreachable!("unexpected SIMD type in SimdFma: {ty:?}"),
         };
         let t = self.tmp();
         let _ = writeln!(
@@ -6586,10 +6593,11 @@ declare i64 @gob_hob_wake(ptr, ptr)
         reassoc,
       } => {
         let vv = self.load_local(ir_fn, *vec);
-        let (vt, elt, suf, n) = if *vec_ty == IrType::F32x4 {
-          ("<4 x float>", "float", "v4f32", 4usize)
-        } else {
-          ("<2 x double>", "double", "v2f64", 2usize)
+        let (vt, elt, suf, n) = match *vec_ty {
+          IrType::F32x4 => ("<4 x float>", "float", "v4f32", 4usize),
+          IrType::F32x8 => ("<8 x float>", "float", "v8f32", 8usize),
+          IrType::F64x2 => ("<2 x double>", "double", "v2f64", 2usize),
+          _ => unreachable!("unexpected SIMD type in SimdSum: {vec_ty:?}"),
         };
         if *reassoc {
           let t = self.tmp();
@@ -6644,10 +6652,11 @@ declare i64 @gob_hob_wake(ptr, ptr)
         let m = self.load_local(ir_fn, *mask);
         let tv = self.load_local(ir_fn, *if_true);
         let fv = self.load_local(ir_fn, *if_false);
-        let (mt, vt) = if *ty == IrType::F32x4 {
-          ("<4 x i1>", "<4 x float>")
-        } else {
-          ("<2 x i1>", "<2 x double>")
+        let (mt, vt) = match *ty {
+          IrType::F32x4 => ("<4 x i1>", "<4 x float>"),
+          IrType::F32x8 => ("<8 x i1>", "<8 x float>"),
+          IrType::F64x2 => ("<2 x i1>", "<2 x double>"),
+          _ => unreachable!("unexpected SIMD type in SimdSelect: {ty:?}"),
         };
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = select {mt} {m}, {vt} {tv}, {vt} {fv}");
@@ -8540,7 +8549,7 @@ fn zero_literal(ty: IrType) -> &'static str {
     | IrType::Usize
     | IrType::EnumScalar(_) => "0",
     IrType::F32 | IrType::F64 => "0.0",
-    IrType::FnPtr | IrType::F32x4 | IrType::F64x2 | IrType::Boolx4 | IrType::Boolx2 => "zeroinitializer",
+    IrType::FnPtr | IrType::F32x4 | IrType::F32x8 | IrType::F64x2 | IrType::Boolx4 | IrType::Boolx8 | IrType::Boolx2 => "zeroinitializer",
     _ => "null",
   }
 }

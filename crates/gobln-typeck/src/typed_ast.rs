@@ -197,7 +197,7 @@ pub enum IntrinsicOp {
   Select,
   /// Portable approximate reciprocal square root: `x.rsqrt_approx()` (`f32` / `f64`).
   RsqrtApprox,
-  /// Concrete SIMD (`f32x4` / `f64x2`) constructors, lane ops, elementwise ops, and reductions.
+  /// Concrete SIMD (`f32x4` / `f32x8` / `f64x2`) constructors, lane ops, elementwise ops, and reductions.
   SimdSplat,
   SimdNew,
   SimdLane(u32),

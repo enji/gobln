@@ -597,3 +597,154 @@ fn simd_cmp_and_select_reject_mismatched_types() {
     assert!(err.is_err(), "expected type error for `{label}`:\n{src}");
   }
 }
+
+#[test]
+fn simd_f32x8_ops_cmp_select_and_llvm_ir() {
+  let src = r#"
+fn add8(a: f32x8, b: f32x8) -> f32x8 { a + b }
+fn sub8(a: f32x8, b: f32x8) -> f32x8 { a - b }
+fn mul8(a: f32x8, b: f32x8) -> f32x8 { a * b }
+fn div8(a: f32x8, b: f32x8) -> f32x8 { a / b }
+fn fma8(x: f32x8, a: f32x8, b: f32x8) -> f32x8 { x.fma(a, b) }
+fn sqrt8(v: f32x8) -> f32x8 { v.sqrt() }
+fn rsqrt8(v: f32x8) -> f32x8 { v.rsqrt_approx() }
+fn min8(a: f32x8, b: f32x8) -> f32x8 { a.min(b) }
+fn max8(a: f32x8, b: f32x8) -> f32x8 { a.max(b) }
+fn sum8_strict(v: f32x8) -> f32 { v.sum() }
+fn sum8_reassoc(v: f32x8) -> f32 { v.sum_reassoc() }
+fn mask_gt8(a: f32x8, b: f32x8) -> boolx8 { a.gt(b) }
+fn sel8(m: boolx8, a: f32x8, b: f32x8) -> f32x8 { f32x8::select(m, a, b) }
+
+fn main() with(Console) {
+  let a = f32x8::new(1.0f32, 4.0f32, 9.0f32, 16.0f32, 25.0f32, 36.0f32, 49.0f32, 64.0f32);
+  let b = f32x8::splat(2.0f32);
+  let c = add8(a, b);
+  let d = sub8(a, b);
+  let e = mul8(a, b);
+  let f = div8(a, b);
+  let g = fma8(a, b, f32x8::splat(1.0f32));
+  let s = sqrt8(a);
+  let r = rsqrt8(f32x8::splat(4.0f32));
+  let mn = min8(a, f32x8::new(3.0f32, 2.0f32, 10.0f32, 8.0f32, 30.0f32, 20.0f32, 50.0f32, 60.0f32));
+  let mx = max8(a, f32x8::new(3.0f32, 2.0f32, 10.0f32, 8.0f32, 30.0f32, 20.0f32, 50.0f32, 60.0f32));
+  let big = f32x8::new(1.0e8f32, 1.0f32, -1.0e8f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+  let s_strict = sum8_strict(big);
+  let s_re = sum8_reassoc(f32x8::new(1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32, 7.0f32, 8.0f32));
+
+  let t = f32x8::splat(1.0f32);
+  let z = f32x8::splat(0.0f32);
+  let nan = 0.0f32 / 0.0f32;
+  let ca = f32x8::new(1.0f32, 2.0f32, -0.0f32, nan, 5.0f32, 4.0f32, 7.0f32, 8.0f32);
+  let cb = f32x8::new(1.0f32, 1.0f32, 0.0f32, 1.0f32, 6.0f32, 4.0f32, 6.0f32, 9.0f32);
+  let eq = sel8(ca.eq(cb), t, z);
+  let ne = sel8(ca.ne(cb), t, z);
+  let lt = sel8(ca.lt(cb), t, z);
+  let le = sel8(ca.le(cb), t, z);
+  let gt = sel8(mask_gt8(ca, cb), t, z);
+  let ge = sel8(ca.ge(cb), t, z);
+
+  println("{c.lane(0)} {c.lane(7)} {d.lane(7)} {e.lane(7)} {f.lane(7)} {g.lane(7)} {s.lane(7)} {r.lane(0)} {mn.lane(0)} {mn.lane(7)} {mx.lane(0)} {mx.lane(7)} {s_strict} {s_re}");
+  println("{eq.lane(0)} {eq.lane(2)} {eq.lane(3)} {ne.lane(1)} {ne.lane(3)} {lt.lane(3)} {lt.lane(4)} {le.lane(0)} {le.lane(3)} {gt.lane(1)} {gt.lane(3)} {ge.lane(5)} {ge.lane(3)}");
+}
+"#;
+  let out = run_native("f32x8_ops", src);
+  let lines: Vec<&str> = out.trim().lines().collect();
+  assert_eq!(lines.len(), 2, "unexpected stdout: {out}");
+  assert_eq!(
+    lines[0],
+    "3.0 66.0 62.0 128.0 32.0 129.0 8.0 0.5 1.0 60.0 3.0 64.0 1.0 36.0"
+  );
+  assert_eq!(
+    lines[1],
+    "1.0 1.0 0.0 1.0 1.0 0.0 1.0 1.0 0.0 1.0 0.0 1.0 0.0"
+  );
+
+  let ast = parse_source("f32x8_ir.gob", src).expect("parse ok");
+  let typed = check_program("f32x8_ir.gob", src, &ast).expect("typecheck ok");
+  let ir = lower_program(&typed);
+  let ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  assert!(ll.contains("alloca <8 x float>, align 32"), "missing align 32 alloca for f32x8");
+  assert!(ll.contains("fcmp ogt <8 x float>"), "missing fcmp ogt <8 x float>");
+  assert!(ll.contains("select <8 x i1>"), "missing select <8 x i1>");
+  assert!(ll.contains("@llvm.fma.v8f32"), "missing @llvm.fma.v8f32");
+  assert!(ll.contains("@llvm.vector.reduce.fadd.v8f32"), "missing vector.reduce.fadd.v8f32");
+  assert!(ll.contains("extractelement <8 x float>"), "strict sum8 must use extractelement");
+}
+
+#[test]
+fn soa_col_load_store_f32x8_aligned_unaligned_cow_and_oob() {
+  let src = r#"
+type Elem = (x: f32, y: f64);
+
+fn ld8(s: SoaVec[Elem], i: usize) -> f32x8 { s.col_load_f32x8(s.x, i) }
+fn st8(s: SoaVec[Elem], i: usize, v: f32x8) -> SoaVec[Elem] { s.col_store_f32x8(s.x, i, v) }
+
+fn main() with(Console) {
+  let s0: SoaVec[Elem] = soa::with_capacity[Elem](16usize);
+  let s = (0usize..16usize).fold(s0, |acc, i| {
+    acc.push(Elem(i as f32, (i as f64) * 10.0))
+  });
+  let v0 = ld8(s, 0usize);
+  let v1 = ld8(s, 1usize);
+  let v3 = ld8(s, 3usize);
+  let v8 = ld8(s, 8usize);
+  let s_mod = st8(s, 1usize, f32x8::new(100.0f32, 101.0f32, 102.0f32, 103.0f32, 104.0f32, 105.0f32, 106.0f32, 107.0f32));
+  let s_mod2 = st8(s_mod, 8usize, f32x8::splat(77.0f32));
+  let orig_1 = ld8(s, 1usize);
+  let mod_1 = ld8(s_mod2, 1usize);
+  let mod_8 = ld8(s_mod2, 8usize);
+  println("{v0.lane(0)} {v0.lane(7)} {v1.lane(0)} {v3.lane(7)} {v8.lane(0)} {v8.lane(7)} {orig_1.lane(0)} {mod_1.lane(0)} {mod_1.lane(6)} {mod_8.lane(0)} {mod_8.lane(7)}");
+}
+"#;
+  let out = run_native("soa_f32x8", src);
+  assert_eq!(out.trim(), "0.0 7.0 1.0 10.0 8.0 15.0 1.0 100.0 106.0 77.0 77.0");
+
+  let ast = parse_source("soa_f32x8_ir.gob", src).expect("parse ok");
+  let typed = check_program("soa_f32x8_ir.gob", src, &ast).expect("typecheck ok");
+  let ir = lower_program(&typed);
+  let ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  assert!(ll.contains("load <8 x float>, ptr") && ll.contains(", align 4"), "missing align 4 f32x8 load");
+  assert!(ll.contains("store <8 x float>") && ll.contains(", align 4"), "missing align 4 f32x8 store");
+
+  // OOB trap: len = 10, idx = 3 = len - 7 (needs 8 elements).
+  let oob_src = r#"
+type Elem = (x: f32, y: f64);
+fn main() with(Console) {
+  let s0: SoaVec[Elem] = soa::with_capacity[Elem](10usize);
+  let s = (0usize..10usize).fold(s0, |acc, i| acc.push(Elem(i as f32, 0.0)));
+  let v = s.col_load_f32x8(s.x, 3usize);
+  println("{v.lane(0)}");
+}
+"#;
+  let dir = fresh_temp_dir("soa_f32x8_oob");
+  let file = dir.join("main.gob");
+  std::fs::write(&file, oob_src).expect("write src");
+  let oob_out = Command::new(gob_bin())
+    .args(["exec", "--target", "native", file.to_str().unwrap()])
+    .output()
+    .expect("run gob exec");
+  let _ = std::fs::remove_dir_all(&dir);
+  assert!(!oob_out.status.success(), "expected OOB trap for col_load_f32x8 at len-7");
+}
+
+#[test]
+fn simd_f32x8_rejects_invalid_types_and_lanes() {
+  for (label, src) in [
+    (
+      "f32x8 lane(8) out of range",
+      "fn main() { let v = f32x8::splat(1.0f32); let _ = v.lane(8); }",
+    ),
+    (
+      "f32x8::select with boolx4 mask",
+      "fn bad(m: boolx4, a: f32x8, b: f32x8) -> f32x8 { f32x8::select(m, a, b) }",
+    ),
+    (
+      "col_load_f32x8 on f64 col",
+      "type Elem = (x: f32, y: f64);\nfn bad(s: SoaVec[Elem]) -> f32x8 { s.col_load_f32x8(s.y, 0usize) }",
+    ),
+  ] {
+    let ast = parse_source("f32x8_err.gob", src).expect("parse ok");
+    let err = check_program("f32x8_err.gob", src, &ast);
+    assert!(err.is_err(), "expected type error for `{label}`:\n{src}");
+  }
+}

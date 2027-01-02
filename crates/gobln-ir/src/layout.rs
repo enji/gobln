@@ -99,8 +99,10 @@ fn pod_scalar_size_align(ty: IrType, target: PodTarget) -> Option<(usize, usize)
     | IrType::PgPtr
     | IrType::HobPtr
     | IrType::F32x4
+    | IrType::F32x8
     | IrType::F64x2
     | IrType::Boolx4
+    | IrType::Boolx8
     | IrType::Boolx2
     | IrType::FnPtr => None,
   }

@@ -5167,7 +5167,7 @@ fn hoist_counted_simd_bounds_checks(
     return false;
   }
 
-  // Helper: prove `idx` equals `ci * width` (where width is a power of 2 in {2, 4}).
+  // Helper: prove `idx` equals `ci * width` (where width is a power of 2 in {2, 4, 8}).
   let mut idx_width_map: HashMap<LocalId, u64> = HashMap::new();
   for &bi in loop_set {
     for inst in &func.blocks[bi].insts {
@@ -5186,7 +5186,7 @@ fn hoist_counted_simd_bounds_checks(
           } else {
             None
           };
-          if let Some(w @ (2 | 4)) = w {
+          if let Some(w @ (2 | 4 | 8)) = w {
             idx_width_map.insert(dst, w);
           }
         }
@@ -5197,7 +5197,7 @@ fn hoist_counted_simd_bounds_checks(
           lhs,
           rhs,
         } if lhs == ci => {
-          if let Some(sh @ (1 | 2)) = const_vals.get(&rhs).copied() {
+          if let Some(sh @ (1 | 2 | 3)) = const_vals.get(&rhs).copied() {
             idx_width_map.insert(dst, 1u64 << sh);
           }
         }
@@ -5337,7 +5337,7 @@ fn hoist_counted_simd_bounds_checks(
   let guard_count = guard_widths.len();
 
   for (gi, (w, msg)) in guard_widths.into_iter().enumerate() {
-    let shift = if w == 4 { 2u64 } else { 1u64 };
+    let shift = w.trailing_zeros() as u64;
     let sh_loc = LocalId(func.locals.len() as u32);
     func.locals.push(IrType::Usize);
     let max_chunks = LocalId(func.locals.len() as u32);
@@ -5802,6 +5802,42 @@ mod soa_simd_hoist_tests {
     assert!(f.blocks[0].insts.iter().any(|i| matches!(i, IrInst::BinOp { op: IrBinOp::Lshr, .. })));
     assert!(matches!(f.blocks[0].term, Terminator::Branch { .. }));
     // Per-iteration check block `bb2` now jumps unconditionally to `bb4`.
+    assert!(matches!(f.blocks[2].term, Terminator::Jump { target: BlockId(4) }));
+  }
+
+  #[test]
+  fn hoists_bounds_check_for_counted_mul8_f32x8_loop() {
+    let mut m = make_counted_bounds_module(8, false);
+    let f0 = &mut m.functions[0];
+    f0.locals[13] = IrType::F32x8;
+    for bb in &mut f0.blocks {
+      for inst in &mut bb.insts {
+        match inst {
+          IrInst::ConstUsize { dst: LocalId(10), val } => *val = 8,
+          IrInst::SoaColLoadSimd { ty, .. } | IrInst::SoaColStoreSimd { ty, .. } => *ty = IrType::F32x8,
+          _ => {}
+        }
+      }
+    }
+    assert!(hoist_soa_simd_out_of_loops(&mut m));
+    let f = &m.functions[0];
+    // Preheader now emits `ConstUsize(3)` and `Lshr(len_pre, 3)` for `width = 8`.
+    let lshr_rhs = f.blocks[0].insts.iter().find_map(|i| match *i {
+      IrInst::BinOp {
+        op: IrBinOp::Lshr,
+        rhs,
+        ..
+      } => Some(rhs),
+      _ => None,
+    });
+    let rhs = lshr_rhs.expect("expected hoisted Lshr");
+    assert!(
+      f.blocks[0]
+        .insts
+        .iter()
+        .any(|i| matches!(*i, IrInst::ConstUsize { dst, val: 3 } if dst == rhs))
+    );
+    assert!(matches!(f.blocks[0].term, Terminator::Branch { .. }));
     assert!(matches!(f.blocks[2].term, Terminator::Jump { target: BlockId(4) }));
   }
 

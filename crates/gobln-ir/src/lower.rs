@@ -440,8 +440,10 @@ impl ModuleLowerer {
       Ty::F32 => IrType::F32,
       Ty::F64 => IrType::F64,
       Ty::F32x4 => IrType::F32x4,
+      Ty::F32x8 => IrType::F32x8,
       Ty::F64x2 => IrType::F64x2,
       Ty::Boolx4 => IrType::Boolx4,
+      Ty::Boolx8 => IrType::Boolx8,
       Ty::Boolx2 => IrType::Boolx2,
       Ty::Bool => IrType::Bool,
       Ty::String => IrType::StringPtr,
@@ -7249,7 +7251,7 @@ impl<'m> FnBuilder<'m> {
             return None;
           };
           let dst = self.new_local(ir_ty);
-          if matches!(op_ty, IrType::F32x4 | IrType::F64x2) {
+          if matches!(op_ty, IrType::F32x4 | IrType::F32x8 | IrType::F64x2) {
             let simd_op = match op {
               BinaryOp::Add => crate::ir::SimdBinOpKind::Add,
               BinaryOp::Sub => crate::ir::SimdBinOpKind::Sub,
@@ -8599,7 +8601,11 @@ impl<'m> FnBuilder<'m> {
       IntrinsicOp::SimdLane(lane) => {
         let vec_ty = self.module.lower_ty(&args[0].ty);
         let vec = self.lower_expr(&args[0]).expect("simd lane vec");
-        let lane_ty = if vec_ty == IrType::F32x4 { IrType::F32 } else { IrType::F64 };
+        let lane_ty = match vec_ty {
+          IrType::F32x4 | IrType::F32x8 => IrType::F32,
+          IrType::F64x2 => IrType::F64,
+          _ => unreachable!("unexpected SIMD type in SimdLane: {vec_ty:?}"),
+        };
         let dst = self.new_local(lane_ty);
         self.emit(IrInst::SimdExtract {
           dst,
@@ -8652,7 +8658,11 @@ impl<'m> FnBuilder<'m> {
       IntrinsicOp::SimdSum | IntrinsicOp::SimdSumReassoc => {
         let vec_ty = self.module.lower_ty(&args[0].ty);
         let vec = self.lower_expr(&args[0]).expect("simd sum vec");
-        let lane_ty = if vec_ty == IrType::F32x4 { IrType::F32 } else { IrType::F64 };
+        let lane_ty = match vec_ty {
+          IrType::F32x4 | IrType::F32x8 => IrType::F32,
+          IrType::F64x2 => IrType::F64,
+          _ => unreachable!("unexpected SIMD type in SimdSum: {vec_ty:?}"),
+        };
         let dst = self.new_local(lane_ty);
         let reassoc = matches!(op, IntrinsicOp::SimdSumReassoc);
         self.emit(IrInst::SimdSum {
@@ -8672,10 +8682,11 @@ impl<'m> FnBuilder<'m> {
         let ty = self.module.lower_ty(&args[0].ty);
         let lhs = self.lower_expr(&args[0]).expect("simd cmp lhs");
         let rhs = self.lower_expr(&args[1]).expect("simd cmp rhs");
-        let mask_ty = if ty == IrType::F32x4 {
-          IrType::Boolx4
-        } else {
-          IrType::Boolx2
+        let mask_ty = match ty {
+          IrType::F32x4 => IrType::Boolx4,
+          IrType::F32x8 => IrType::Boolx8,
+          IrType::F64x2 => IrType::Boolx2,
+          _ => unreachable!("unexpected SIMD type in SimdCmp: {ty:?}"),
         };
         let dst = self.new_local(mask_ty);
         let cmp_op = match op {
@@ -9410,7 +9421,12 @@ impl<'m> FnBuilder<'m> {
         let vec = self.lower_expr(&args[0]).expect("soa vec");
         let idx = self.lower_expr(&args[1]).expect("soa simd index");
         let ty = ir_ty;
-        let width = if ty == IrType::F32x4 { 4u64 } else { 2u64 };
+        let width = match ty {
+          IrType::F32x4 => 4u64,
+          IrType::F32x8 => 8u64,
+          IrType::F64x2 => 2u64,
+          _ => unreachable!("unexpected SIMD type in SoaColLoadSimd: {ty:?}"),
+        };
         // Overflow-safe bounds check: `idx <= len && len - idx >= width`.
         let len = self.new_local(IrType::Usize);
         self.emit(IrInst::SoaLen { dst: len, vec });
@@ -9475,7 +9491,12 @@ impl<'m> FnBuilder<'m> {
         let idx = self.lower_expr(&args[1]).expect("soa simd index");
         let ty = self.module.lower_ty(&args[2].ty);
         let val = self.lower_expr(&args[2]).expect("soa simd value");
-        let width = if ty == IrType::F32x4 { 4u64 } else { 2u64 };
+        let width = match ty {
+          IrType::F32x4 => 4u64,
+          IrType::F32x8 => 8u64,
+          IrType::F64x2 => 2u64,
+          _ => unreachable!("unexpected SIMD type in SoaColStoreSimd: {ty:?}"),
+        };
         // Overflow-safe bounds check BEFORE CoW uniqueness clone.
         let len = self.new_local(IrType::Usize);
         self.emit(IrInst::SoaLen { dst: len, vec });
