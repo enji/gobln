@@ -116,6 +116,13 @@ pub fn optimize_pre_rc(module: &mut IrModule, opts: &OptOptions) {
   }
 
   crate::unbox_tuple_ret::unbox_direct_2tuple_returns(module);
+  if hoist_soa_simd_out_of_loops(module) {
+    let _ = run_copy_prop_and_const_fold(module, opts);
+    if opts.dce {
+      let _ = compute_fn_effect_flags(module);
+      let _ = run_intra_dce(module);
+    }
+  }
   let _ = compute_fn_effect_flags(module);
 }
 
@@ -4452,5 +4459,667 @@ pub fn forward_copy_vec_reads(module: &mut IrModule) {
         }
       }
     }
+  }
+}
+
+/// Hoists loop-invariant `SoaEnsureUnique`, `SoaLen`, and deduplicated `SoaColPtr`
+/// instructions out of single-header natural loops containing `SoaColLoadSimd` or
+/// `SoaColStoreSimd`.
+///
+/// Conservative preconditions:
+/// - Single reachable outside predecessor ending in `Terminator::Jump { target: header }`.
+/// - Loop body contains at least one `SoaColLoadSimd` / `SoaColStoreSimd`.
+/// - No calls, closures, `RcInc`/`RcDec`, or resizing/mutating `Soa*` ops (`SoaPush`,
+///   `SoaSwapRemove`, `SoaColSet`, `SoaMapCol`, `SoaFused*`) anywhere in the loop.
+/// - For mutating loops (containing `SoaEnsureUnique`), all `SoaEnsureUnique` ops must belong
+///   to one closed `Copy`/`SoaEnsureUnique` family with a single entry local `entry_v`, and
+///   no non-family instruction may touch any family local (except `SoaLen` / `SoaColPtr`).
+/// - For read-only loops (no `SoaEnsureUnique`), each hoisted `vec` must not be defined
+///   inside the loop.
+/// - Empty-loop (`0`-iteration) safety: cloning a shared `SoaVec` via `SoaEnsureUnique` in
+///   the preheader produces an observationally identical copy with `rc == 1` while leaving
+///   the original shared copy untouched.
+pub fn hoist_soa_simd_out_of_loops(module: &mut IrModule) -> bool {
+  let mut any_changed = false;
+  for func in &mut module.functions {
+    let has_simd_soa = func.blocks.iter().any(|bb| {
+      bb.insts
+        .iter()
+        .any(|i| matches!(i, IrInst::SoaColLoadSimd { .. } | IrInst::SoaColStoreSimd { .. }))
+    });
+    if !has_simd_soa {
+      continue;
+    }
+
+    let n_blocks = func.blocks.len();
+    if n_blocks == 0 {
+      continue;
+    }
+    let id_to_idx: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n_blocks];
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n_blocks];
+    for (i, bb) in func.blocks.iter().enumerate() {
+      for s in term_successors(&bb.term) {
+        if let Some(&si) = id_to_idx.get(&s) {
+          if !succs[i].contains(&si) {
+            succs[i].push(si);
+          }
+          if !preds[si].contains(&i) {
+            preds[si].push(i);
+          }
+        }
+      }
+    }
+    let mut reachable = vec![false; n_blocks];
+    let mut stack = vec![0usize];
+    reachable[0] = true;
+    while let Some(u) = stack.pop() {
+      for &v in &succs[u] {
+        if !reachable[v] {
+          reachable[v] = true;
+          stack.push(v);
+        }
+      }
+    }
+    let all_reach: HashSet<usize> = (0..n_blocks).filter(|&i| reachable[i]).collect();
+    let mut dom: Vec<HashSet<usize>> = (0..n_blocks)
+      .map(|i| {
+        if i == 0 {
+          HashSet::from([0])
+        } else if reachable[i] {
+          all_reach.clone()
+        } else {
+          HashSet::new()
+        }
+      })
+      .collect();
+    let mut dom_changed = true;
+    while dom_changed {
+      dom_changed = false;
+      for b in 1..n_blocks {
+        if !reachable[b] {
+          continue;
+        }
+        let r_preds: Vec<usize> = preds[b].iter().copied().filter(|&p| reachable[p]).collect();
+        if r_preds.is_empty() {
+          continue;
+        }
+        let mut new_d = dom[r_preds[0]].clone();
+        for &p in &r_preds[1..] {
+          new_d.retain(|x| dom[p].contains(x));
+        }
+        new_d.insert(b);
+        if new_d != dom[b] {
+          dom[b] = new_d;
+          dom_changed = true;
+        }
+      }
+    }
+
+    let mut loops_by_header: HashMap<usize, HashSet<usize>> = HashMap::new();
+    for u in 0..n_blocks {
+      if !reachable[u] {
+        continue;
+      }
+      for &h in &succs[u] {
+        if dom[u].contains(&h) {
+          let entry = loops_by_header.entry(h).or_default();
+          entry.insert(h);
+          let mut work = Vec::new();
+          if entry.insert(u) {
+            work.push(u);
+          }
+          while let Some(cur) = work.pop() {
+            for &p in &preds[cur] {
+              if reachable[p] && entry.insert(p) {
+                work.push(p);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Innermost loops first so inner SIMD loops hoist cleanly before outer loops.
+    let mut sorted_loops: Vec<(usize, HashSet<usize>)> = loops_by_header.into_iter().collect();
+    sorted_loops.sort_by(|a, b| a.1.len().cmp(&b.1.len()).then_with(|| func.blocks[a.0].id.0.cmp(&func.blocks[b.0].id.0)));
+
+    for (h, loop_set) in sorted_loops {
+      let h_id = func.blocks[h].id;
+      let outside_preds: Vec<usize> = preds[h].iter().copied().filter(|p| reachable[*p] && !loop_set.contains(p)).collect();
+      if outside_preds.len() != 1 {
+        continue;
+      }
+      let pre_idx = outside_preds[0];
+      if !matches!(func.blocks[pre_idx].term, Terminator::Jump { target } if target == h_id) {
+        continue;
+      }
+
+      let mut has_simd = false;
+      let mut disallowed = false;
+      let mut ensure_sites: Vec<(usize, usize, LocalId, LocalId)> = Vec::new();
+      let mut len_sites: Vec<(usize, usize, LocalId, LocalId)> = Vec::new();
+      let mut col_sites: Vec<(usize, usize, LocalId, LocalId, u32)> = Vec::new();
+      let mut defs_in_loop: HashSet<LocalId> = HashSet::new();
+      for &bi in &loop_set {
+        for (ii, inst) in func.blocks[bi].insts.iter().enumerate() {
+          for d in inst_defs(inst) {
+            defs_in_loop.insert(d);
+          }
+          match *inst {
+            IrInst::SoaColLoadSimd { .. } | IrInst::SoaColStoreSimd { .. } => {
+              has_simd = true;
+            }
+            IrInst::SoaEnsureUnique { dst, vec } => {
+              ensure_sites.push((bi, ii, dst, vec));
+            }
+            IrInst::SoaLen { dst, vec } => {
+              len_sites.push((bi, ii, dst, vec));
+            }
+            IrInst::SoaColPtr { dst, vec, col } => {
+              col_sites.push((bi, ii, dst, vec, col));
+            }
+            IrInst::Call { .. }
+            | IrInst::CallMulti { .. }
+            | IrInst::CallIndirect { .. }
+            | IrInst::DictCall { .. }
+            | IrInst::EffectCall { .. }
+            | IrInst::ExternCall { .. }
+            | IrInst::HostCall { .. }
+            | IrInst::AsyncOffloadCall { .. }
+            | IrInst::AsyncTimeoutCall { .. }
+            | IrInst::AsyncRaceCall { .. }
+            | IrInst::ClosureMake { .. }
+            | IrInst::RcInc { .. }
+            | IrInst::RcDec { .. }
+            | IrInst::SoaPush { .. }
+            | IrInst::SoaSwapRemove { .. }
+            | IrInst::SoaColSet { .. }
+            | IrInst::SoaMapCol { .. }
+            | IrInst::SoaFusedMapCol { .. }
+            | IrInst::SoaFusedFold { .. } => {
+              disallowed = true;
+              break;
+            }
+            _ => {}
+          }
+        }
+        if disallowed {
+          break;
+        }
+      }
+      if disallowed || !has_simd || (ensure_sites.is_empty() && len_sites.is_empty() && col_sites.is_empty()) {
+        continue;
+      }
+
+      if !ensure_sites.is_empty() {
+        // Build closed Copy / SoaEnsureUnique family starting from `ensure_sites[0]`.
+        let mut family: HashSet<LocalId> = HashSet::new();
+        family.insert(ensure_sites[0].2);
+        family.insert(ensure_sites[0].3);
+        let mut grow = true;
+        while grow {
+          grow = false;
+          for &bi in &loop_set {
+            for inst in &func.blocks[bi].insts {
+              if let IrInst::Copy { dst, src } | IrInst::SoaEnsureUnique { dst, vec: src } = *inst
+                && (family.contains(&dst) || family.contains(&src))
+              {
+                grow |= family.insert(dst);
+                grow |= family.insert(src);
+              }
+            }
+          }
+        }
+        // Every SoaEnsureUnique in the loop must belong to this single family.
+        if ensure_sites.iter().any(|(_, _, dst, vec)| !family.contains(dst) || !family.contains(vec)) {
+          continue;
+        }
+        // Reject any disallowed use/def of `family` inside the loop.
+        let mut family_ok = true;
+        let mut pure_family_defs: HashSet<LocalId> = HashSet::new();
+        for &bi in &loop_set {
+          for inst in &func.blocks[bi].insts {
+            let defs = inst_defs(inst);
+            let uses = inst_uses(inst);
+            let touches = defs.iter().any(|l| family.contains(l)) || uses.iter().any(|l| family.contains(l));
+            if !touches {
+              continue;
+            }
+            match *inst {
+              IrInst::Copy { dst, src } if family.contains(&dst) && family.contains(&src) => {
+                // Only back-edge reassignment (`src` is an ensured local) or intra-family copy is allowed.
+                if defs.len() == 1 {
+                  pure_family_defs.insert(dst);
+                }
+              }
+              IrInst::SoaEnsureUnique { dst, vec } if family.contains(&dst) && family.contains(&vec) => {
+                pure_family_defs.insert(dst);
+              }
+              IrInst::SoaLen { dst, vec } if family.contains(&vec) && !family.contains(&dst) => {}
+              IrInst::SoaColPtr { dst, vec, .. } if family.contains(&vec) && !family.contains(&dst) => {}
+              _ => {
+                family_ok = false;
+                break;
+              }
+            }
+          }
+          if !family_ok {
+            break;
+          }
+        }
+        if !family_ok {
+          continue;
+        }
+        // Identify the single entry local defined outside the loop (params or preheader defs).
+        let mut outside_defs: HashSet<LocalId> = HashSet::new();
+        for &(pid, _, _) in &func.params {
+          if family.contains(&pid) {
+            outside_defs.insert(pid);
+          }
+        }
+        for (bi, bb) in func.blocks.iter().enumerate() {
+          if loop_set.contains(&bi) {
+            continue;
+          }
+          for inst in &bb.insts {
+            for d in inst_defs(inst) {
+              if family.contains(&d) {
+                outside_defs.insert(d);
+              }
+            }
+          }
+        }
+        // Reject if any family local is a function param (we must not overwrite a caller's alias
+        // with `uniq_pre` unless it's strictly a loop-carried local).
+        if func.params.iter().any(|(pid, _, _)| family.contains(pid)) {
+          continue;
+        }
+        let mut entry_cands: Vec<LocalId> = outside_defs.into_iter().collect();
+        entry_cands.sort_by_key(|l| l.0);
+        if entry_cands.len() != 1 {
+          continue;
+        }
+        let entry_v = entry_cands[0];
+        let mut uniq_pre_loc = None;
+        for &(bi, ii, _, _) in &ensure_sites {
+          if uniq_pre_loc.is_none() {
+            uniq_pre_loc = func.blocks[bi].inst_locs.get(ii).copied();
+          }
+        }
+        let hoist_loc = uniq_pre_loc.unwrap_or_default();
+        let uniq_pre = LocalId(func.locals.len() as u32);
+        func.locals.push(IrType::SoaVecPtr);
+        let len_pre = if len_sites.iter().any(|(_, _, _, v)| family.contains(v)) {
+          let l = LocalId(func.locals.len() as u32);
+          func.locals.push(IrType::Usize);
+          Some(l)
+        } else {
+          None
+        };
+        let mut col_map: HashMap<u32, LocalId> = HashMap::new();
+        let mut col_order: Vec<u32> = Vec::new();
+        for &(_, _, _, v, col) in &col_sites {
+          if family.contains(&v) && !col_map.contains_key(&col) {
+            let l = LocalId(func.locals.len() as u32);
+            func.locals.push(IrType::SoaColPtr);
+            col_map.insert(col, l);
+            col_order.push(col);
+          }
+        }
+
+        // Emit hoisted ops in preheader.
+        let pre_bb = &mut func.blocks[pre_idx];
+        pre_bb.insts.push(IrInst::SoaEnsureUnique { dst: uniq_pre, vec: entry_v });
+        pre_bb.inst_locs.push(hoist_loc);
+        if let Some(lp) = len_pre {
+          pre_bb.insts.push(IrInst::SoaLen { dst: lp, vec: uniq_pre });
+          pre_bb.inst_locs.push(hoist_loc);
+        }
+        for col in col_order {
+          let cp = col_map[&col];
+          pre_bb.insts.push(IrInst::SoaColPtr { dst: cp, vec: uniq_pre, col });
+          pre_bb.inst_locs.push(hoist_loc);
+        }
+        pre_bb.insts.push(IrInst::Copy { dst: entry_v, src: uniq_pre });
+        pre_bb.inst_locs.push(hoist_loc);
+
+        // Replace loop-internal SoaEnsureUnique / SoaLen / SoaColPtr for `family`.
+        let mut repl_map: HashMap<LocalId, LocalId> = HashMap::new();
+        for &bi in &loop_set {
+          let old_insts = std::mem::take(&mut func.blocks[bi].insts);
+          let old_locs = std::mem::take(&mut func.blocks[bi].inst_locs);
+          for (inst, loc) in old_insts.into_iter().zip(old_locs) {
+            match inst {
+              IrInst::SoaEnsureUnique { dst, vec } if family.contains(&dst) && family.contains(&vec) => {
+                repl_map.insert(dst, uniq_pre);
+                func.blocks[bi].insts.push(IrInst::Copy { dst, src: uniq_pre });
+                func.blocks[bi].inst_locs.push(loc);
+              }
+              IrInst::SoaLen { dst, vec } if family.contains(&vec) => {
+                if let Some(lp) = len_pre {
+                  repl_map.insert(dst, lp);
+                  func.blocks[bi].insts.push(IrInst::Copy { dst, src: lp });
+                  func.blocks[bi].inst_locs.push(loc);
+                } else {
+                  func.blocks[bi].insts.push(inst);
+                  func.blocks[bi].inst_locs.push(loc);
+                }
+              }
+              IrInst::SoaColPtr { dst, vec, col } if family.contains(&vec) => {
+                if let Some(&cp) = col_map.get(&col) {
+                  repl_map.insert(dst, cp);
+                  func.blocks[bi].insts.push(IrInst::Copy { dst, src: cp });
+                  func.blocks[bi].inst_locs.push(loc);
+                } else {
+                  func.blocks[bi].insts.push(inst);
+                  func.blocks[bi].inst_locs.push(loc);
+                }
+              }
+              other => {
+                func.blocks[bi].insts.push(other);
+                func.blocks[bi].inst_locs.push(loc);
+              }
+            }
+          }
+        }
+        // Directly rewrite uses of hoisted `col_ptr` inside `loop_set` so `rc.rs`'s `raw_ptr_owners`
+        // points straight to `uniq_pre` even before copy propagation.
+        if !repl_map.is_empty() {
+          for &bi in &loop_set {
+            for inst in &mut func.blocks[bi].insts {
+              if let IrInst::SoaColLoadSimd { col_ptr, .. } | IrInst::SoaColStoreSimd { col_ptr, .. } = inst
+                && let Some(&hoisted) = repl_map.get(col_ptr)
+              {
+                *col_ptr = hoisted;
+              }
+            }
+          }
+        }
+        let _ = pure_family_defs;
+        any_changed = true;
+      } else {
+        // Read-only SIMD loop (no SoaEnsureUnique): hoist SoaLen & deduplicated SoaColPtr
+        // for any `SoaVecPtr` that is loop-invariant (not defined inside `loop_set`).
+        let mut len_map: HashMap<LocalId, LocalId> = HashMap::new();
+        let mut len_order: Vec<LocalId> = Vec::new();
+        for &(_, _, _, v) in &len_sites {
+          if !defs_in_loop.contains(&v) && !len_map.contains_key(&v) {
+            let l = LocalId(func.locals.len() as u32);
+            func.locals.push(IrType::Usize);
+            len_map.insert(v, l);
+            len_order.push(v);
+          }
+        }
+        let mut col_map: HashMap<(LocalId, u32), LocalId> = HashMap::new();
+        let mut col_order: Vec<(LocalId, u32)> = Vec::new();
+        for &(_, _, _, v, col) in &col_sites {
+          if !defs_in_loop.contains(&v) && !col_map.contains_key(&(v, col)) {
+            let l = LocalId(func.locals.len() as u32);
+            func.locals.push(IrType::SoaColPtr);
+            col_map.insert((v, col), l);
+            col_order.push((v, col));
+          }
+        }
+        if len_order.is_empty() && col_order.is_empty() {
+          continue;
+        }
+        let hoist_loc = func.blocks[pre_idx].inst_locs.last().copied().unwrap_or_default();
+        let pre_bb = &mut func.blocks[pre_idx];
+        for v in len_order {
+          let lp = len_map[&v];
+          pre_bb.insts.push(IrInst::SoaLen { dst: lp, vec: v });
+          pre_bb.inst_locs.push(hoist_loc);
+        }
+        for (v, col) in col_order {
+          let cp = col_map[&(v, col)];
+          pre_bb.insts.push(IrInst::SoaColPtr { dst: cp, vec: v, col });
+          pre_bb.inst_locs.push(hoist_loc);
+        }
+        let mut repl_map: HashMap<LocalId, LocalId> = HashMap::new();
+        for &bi in &loop_set {
+          let old_insts = std::mem::take(&mut func.blocks[bi].insts);
+          let old_locs = std::mem::take(&mut func.blocks[bi].inst_locs);
+          for (inst, loc) in old_insts.into_iter().zip(old_locs) {
+            match inst {
+              IrInst::SoaLen { dst, vec } if len_map.contains_key(&vec) => {
+                let lp = len_map[&vec];
+                repl_map.insert(dst, lp);
+                func.blocks[bi].insts.push(IrInst::Copy { dst, src: lp });
+                func.blocks[bi].inst_locs.push(loc);
+              }
+              IrInst::SoaColPtr { dst, vec, col } if col_map.contains_key(&(vec, col)) => {
+                let cp = col_map[&(vec, col)];
+                repl_map.insert(dst, cp);
+                func.blocks[bi].insts.push(IrInst::Copy { dst, src: cp });
+                func.blocks[bi].inst_locs.push(loc);
+              }
+              other => {
+                func.blocks[bi].insts.push(other);
+                func.blocks[bi].inst_locs.push(loc);
+              }
+            }
+          }
+        }
+        if !repl_map.is_empty() {
+          for &bi in &loop_set {
+            for inst in &mut func.blocks[bi].insts {
+              if let IrInst::SoaColLoadSimd { col_ptr, .. } | IrInst::SoaColStoreSimd { col_ptr, .. } = inst
+                && let Some(&hoisted) = repl_map.get(col_ptr)
+              {
+                *col_ptr = hoisted;
+              }
+            }
+          }
+        }
+        any_changed = true;
+      }
+    }
+  }
+  any_changed
+}
+
+#[cfg(test)]
+mod soa_simd_hoist_tests {
+  use super::*;
+  use crate::ir::{IrModule, SourceLocId, StructId};
+
+  fn make_test_module(body_extra: Vec<IrInst>) -> IrModule {
+    // Blocks: 0=preheader -> 1=header -> 2=body -> 1 (back-edge), 1 -> 3=exit.
+    // Locals:
+    //   0: param s (SoaVecPtr)
+    //   1: acc (SoaVecPtr)
+    //   2: i (Usize)
+    //   3: n (Usize)
+    //   4: cond (Bool)
+    //   5: col_x (SoaColPtr)
+    //   6: col_vx_r (SoaColPtr)
+    //   7: vx (F32x4)
+    //   8: x (F32x4)
+    //   9: uniq (SoaVecPtr)
+    //  10: len (Usize)
+    //  11: col_vx_w (SoaColPtr)
+    //  12: one (Usize)
+    let locals = vec![
+      IrType::SoaVecPtr,
+      IrType::SoaVecPtr,
+      IrType::Usize,
+      IrType::Usize,
+      IrType::Bool,
+      IrType::SoaColPtr,
+      IrType::SoaColPtr,
+      IrType::F32x4,
+      IrType::F32x4,
+      IrType::SoaVecPtr,
+      IrType::Usize,
+      IrType::SoaColPtr,
+      IrType::Usize,
+    ];
+    let mut body_insts = vec![
+      IrInst::SoaColPtr {
+        dst: LocalId(5),
+        vec: LocalId(1),
+        col: 0,
+      },
+      IrInst::SoaColLoadSimd {
+        dst: LocalId(8),
+        col_ptr: LocalId(5),
+        idx: LocalId(2),
+        ty: IrType::F32x4,
+      },
+      IrInst::SoaColPtr {
+        dst: LocalId(6),
+        vec: LocalId(1),
+        col: 2,
+      },
+      IrInst::SoaColLoadSimd {
+        dst: LocalId(7),
+        col_ptr: LocalId(6),
+        idx: LocalId(2),
+        ty: IrType::F32x4,
+      },
+      IrInst::SoaEnsureUnique {
+        dst: LocalId(9),
+        vec: LocalId(1),
+      },
+      IrInst::SoaLen {
+        dst: LocalId(10),
+        vec: LocalId(9),
+      },
+      IrInst::SoaColPtr {
+        dst: LocalId(11),
+        vec: LocalId(9),
+        col: 2,
+      },
+      IrInst::SoaColStoreSimd {
+        col_ptr: LocalId(11),
+        idx: LocalId(2),
+        val: LocalId(7),
+        ty: IrType::F32x4,
+      },
+      IrInst::Copy {
+        dst: LocalId(1),
+        src: LocalId(9),
+      },
+    ];
+    body_insts.extend(body_extra);
+    body_insts.push(IrInst::ConstUsize {
+      dst: LocalId(12),
+      val: 1,
+    });
+    body_insts.push(IrInst::BinOp {
+      dst: LocalId(2),
+      op: IrBinOp::Add,
+      operand_ty: IrType::Usize,
+      lhs: LocalId(2),
+      rhs: LocalId(12),
+    });
+
+    let blocks = vec![
+      BasicBlock {
+        id: BlockId(0),
+        inst_locs: vec![Some(SourceLocId(0)); 3],
+        insts: vec![
+          IrInst::Copy {
+            dst: LocalId(1),
+            src: LocalId(0),
+          },
+          IrInst::ConstUsize {
+            dst: LocalId(2),
+            val: 0,
+          },
+          IrInst::ConstUsize {
+            dst: LocalId(3),
+            val: 10,
+          },
+        ],
+        term: Terminator::Jump { target: BlockId(1) },
+      },
+      BasicBlock {
+        id: BlockId(1),
+        inst_locs: vec![Some(SourceLocId(0))],
+        insts: vec![IrInst::BinOp {
+          dst: LocalId(4),
+          op: IrBinOp::Ult,
+          operand_ty: IrType::Usize,
+          lhs: LocalId(2),
+          rhs: LocalId(3),
+        }],
+        term: Terminator::Branch {
+          cond: LocalId(4),
+          then_bb: BlockId(2),
+          else_bb: BlockId(3),
+        },
+      },
+      BasicBlock {
+        id: BlockId(2),
+        inst_locs: vec![Some(SourceLocId(0)); body_insts.len()],
+        insts: body_insts,
+        term: Terminator::Jump { target: BlockId(1) },
+      },
+      BasicBlock {
+        id: BlockId(3),
+        inst_locs: vec![],
+        insts: vec![],
+        term: Terminator::Return {
+          value: Some(LocalId(1)),
+        },
+      },
+    ];
+    let _ = StructId(0);
+    IrModule {
+      module_name: None,
+      source_locs: vec![],
+      structs: vec![],
+      enums: vec![],
+      inline_arrays: vec![],
+      dicts: vec![],
+      extern_fns: vec![],
+      strings: vec![],
+      functions: vec![IrFunction {
+        id: FuncId(0),
+        name: "simd_loop".to_string(),
+        params: vec![(LocalId(0), IrType::SoaVecPtr, crate::ir::Ownership::Owned)],
+        ret_type: IrType::SoaVecPtr,
+        locals,
+        blocks,
+        effects: FnEffectFlags::empty(),
+      }],
+      entry_func: Some(FuncId(0)),
+      exports: vec![],
+      tests: vec![],
+      required_runtime_features: Default::default(),
+    }
+  }
+
+  #[test]
+  fn hoists_and_dedups_soa_ensure_unique_len_and_col_ptr() {
+    let mut m = make_test_module(vec![]);
+    assert!(hoist_soa_simd_out_of_loops(&mut m));
+    let f = &m.functions[0];
+    let pre = &f.blocks[0].insts;
+    let body = &f.blocks[2].insts;
+
+    assert_eq!(pre.iter().filter(|i| matches!(i, IrInst::SoaEnsureUnique { .. })).count(), 1);
+    assert_eq!(pre.iter().filter(|i| matches!(i, IrInst::SoaLen { .. })).count(), 1);
+    // Col 0 once + col 2 deduplicated to once = 2 total in preheader.
+    assert_eq!(pre.iter().filter(|i| matches!(i, IrInst::SoaColPtr { .. })).count(), 2);
+
+    assert_eq!(body.iter().filter(|i| matches!(i, IrInst::SoaEnsureUnique { .. })).count(), 0);
+    assert_eq!(body.iter().filter(|i| matches!(i, IrInst::SoaLen { .. })).count(), 0);
+    assert_eq!(body.iter().filter(|i| matches!(i, IrInst::SoaColPtr { .. })).count(), 0);
+  }
+
+  #[test]
+  fn skips_hoisting_when_loop_contains_soa_push() {
+    let mut m = make_test_module(vec![IrInst::SoaPush {
+      dst: LocalId(1),
+      vec: LocalId(1),
+      vals: vec![],
+    }]);
+    assert!(!hoist_soa_simd_out_of_loops(&mut m));
+    let f = &m.functions[0];
+    assert_eq!(f.blocks[0].insts.iter().filter(|i| matches!(i, IrInst::SoaEnsureUnique { .. })).count(), 0);
+    assert_eq!(f.blocks[2].insts.iter().filter(|i| matches!(i, IrInst::SoaEnsureUnique { .. })).count(), 1);
   }
 }
