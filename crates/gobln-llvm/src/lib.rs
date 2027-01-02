@@ -71,7 +71,7 @@ impl OptLevel {
       Self::O0 => "verify",
       Self::O1 => "default<O1>",
       Self::O2 => "default<O2>",
-      Self::O3 => "default<O3>",
+      Self::O3 => "default<O3>,function(slp-vectorizer,instcombine,dce)",
     }
   }
 
@@ -254,9 +254,12 @@ mod tests {
     );
     assert!(!l.iter().any(|s| s.starts_with("-mcpu")));
 
-    // O1 / O3 map to default<O1>/default<O3> and -O1/-O3.
+    // O1 / O3 map to default<O1> / default<O3>+post-SLP and -O1/-O3.
     assert_eq!(opt_args(OptLevel::O1, None)[1], "-passes=default<O1>");
-    assert_eq!(opt_args(OptLevel::O3, None)[1], "-passes=default<O3>");
+    assert_eq!(
+      opt_args(OptLevel::O3, None)[1],
+      "-passes=default<O3>,function(slp-vectorizer,instcombine,dce)"
+    );
     assert!(llc_args(OptLevel::O1, None, o).contains(&"-O1".to_string()));
     assert!(llc_args(OptLevel::O3, None, o).contains(&"-O3".to_string()));
     assert_eq!(opt_args(OptLevel::O0, None)[1], "-passes=verify");
@@ -308,5 +311,45 @@ mod tests {
       let _ = std::fs::remove_file(&obj);
       assert!(opt_ir.contains("ret i64 7") || opt_ir.contains("ret i32 7"));
     }
+  }
+
+  #[test]
+  fn o3_post_slp_pipeline_parses_and_vectorizes() {
+    let raw_ll = r#"target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-pc-linux-gnu"
+
+define void @pair_step(ptr %p, i64 %n) {
+entry:
+  br label %loop
+
+loop:
+  %i = phi i64 [ 0, %entry ], [ %inext, %loop ]
+  %x0 = load double, ptr %p, align 8
+  %p1 = getelementptr double, ptr %p, i64 1
+  %x1 = load double, ptr %p1, align 8
+  %p2 = getelementptr double, ptr %p, i64 2
+  %y0 = load double, ptr %p2, align 8
+  %p3 = getelementptr double, ptr %p, i64 3
+  %y1 = load double, ptr %p3, align 8
+  %a0 = fadd double %x0, %y0
+  %a1 = fadd double %x1, %y1
+  %m0 = fmul double %a0, %a0
+  %m1 = fmul double %a1, %a1
+  store double %m0, ptr %p, align 8
+  store double %m1, ptr %p1, align 8
+  %inext = add i64 %i, 1
+  %done = icmp eq i64 %inext, %n
+  br i1 %done, label %exit, label %loop
+
+exit:
+  ret void
+}
+"#;
+    let opt = optimize_llvm_ir_with_cpu(raw_ll, OptLevel::O3, Some("znver3"))
+      .expect("O3 post-SLP pipeline must parse and execute under LLVM");
+    assert!(
+      opt.contains("<2 x double>"),
+      "expected O3 post-SLP pipeline to vectorize pair_step:\n{opt}"
+    );
   }
 }
