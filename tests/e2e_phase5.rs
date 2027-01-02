@@ -311,7 +311,8 @@ fn main() with(Ffi) {
   );
 
   // LLVM IR must carry `noalias` on `@gob_alloc` and `readonly` on borrowed parameters.
-  assert!(raw_ll.contains("declare noalias ptr @gob_alloc(i64)"));
+  assert!(raw_ll.contains("declare noalias nonnull ptr @gob_alloc(i64)"));
+  assert!(raw_ll.contains("allocsize(0)"));
   assert!(
     raw_ll.contains("_read_point(ptr readonly %p0)"),
     "expected `readonly` attribute on borrowed `read_point` param:\n{raw_ll}"
