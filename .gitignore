@@ -8,3 +8,4 @@
 /doc/guide_bak/
 Cargo.lock
 /hob-wm/
+__pycache__

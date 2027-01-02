@@ -16008,6 +16008,13 @@ impl<'a> TypeChecker<'a> {
         res
     }
 
+    fn is_ufcs_stream_op(expr: &Expr) -> bool {
+        matches!(
+            Self::split_ufcs_call(expr),
+            Some(("zip" | "map" | "filter", ref args)) if args.len() == 2
+        )
+    }
+
     fn check_fused_stream_expr_inner(&mut self, expr: &Expr) -> Option<TypedExpr> {
         let (name, args) = Self::split_ufcs_call(expr)?;
         let span = expr.span;
@@ -16067,9 +16074,11 @@ impl<'a> TypeChecker<'a> {
                 })
             }
             "map" if args.len() == 2 => {
-                let input = self
-                    .check_fused_stream_expr_inner(args[0])
-                    .unwrap_or_else(|| self.check_expr(args[0], None));
+                let input = match self.check_fused_stream_expr_inner(args[0]) {
+                    Some(te) => te,
+                    None if Self::is_ufcs_stream_op(args[0]) => return None,
+                    None => self.check_expr(args[0], None),
+                };
                 let param_tys = match self.resolve_ty(&input.ty) {
                     Ty::FusedStream(cols) => cols,
                     _ => match self.check_fused_source_elem_ty(&input) {
@@ -16136,9 +16145,11 @@ impl<'a> TypeChecker<'a> {
                 })
             }
             "filter" if args.len() == 2 => {
-                let input = self
-                    .check_fused_stream_expr_inner(args[0])
-                    .unwrap_or_else(|| self.check_expr(args[0], None));
+                let input = match self.check_fused_stream_expr_inner(args[0]) {
+                    Some(te) => te,
+                    None if Self::is_ufcs_stream_op(args[0]) => return None,
+                    None => self.check_expr(args[0], None),
+                };
                 let param_tys = match self.resolve_ty(&input.ty) {
                     Ty::FusedStream(cols) => cols,
                     _ => match self.check_fused_source_elem_ty(&input) {
