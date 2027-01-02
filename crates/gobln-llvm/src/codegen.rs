@@ -1120,7 +1120,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
 
     // SROA / Unboxed Stack Promotion: find non-escaping local StructNew/EnumNew allocations
     // that can live on the stack (with rc=-1) so LLVM SROA promotes them straight into registers!
-    let stack_promotable = find_stack_promotable_allocs(ir_fn, &self.layouts);
+    let stack_promotable = find_stack_promotable_allocs(ir_fn, &self.ir.structs, &self.layouts);
     let mut slice_view_locals: HashSet<u32> = HashSet::new();
     for bb in &ir_fn.blocks {
       for inst in &bb.insts {
@@ -2994,11 +2994,16 @@ declare i64 @gob_hob_wake(ptr, ptr)
         let _ = writeln!(self.out, "{ok_bb}:");
         if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(&self.ir.structs, *elem_ty) {
           let nl = self.layouts.structs[pod_sid.0 as usize].clone();
-          let p = self.tmp();
+          let (p, rc_init) = if stack_promotable.contains_key(dst) {
+            (format!("%obj_stk_{}", dst.0), -1i64)
+          } else {
+            let p = self.tmp();
+            let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nl.total_size);
+            (p, 1i64)
+          };
           let sz_p = self.tmp();
           let payload_p = self.tmp();
-          let _ = writeln!(self.out, "  {p} = call noalias ptr @gob_alloc_uninit(i64 {})", nl.total_size);
-          let _ = writeln!(self.out, "  store i64 1, ptr {p}");
+          let _ = writeln!(self.out, "  store i64 {rc_init}, ptr {p}");
           let _ = writeln!(self.out, "  {sz_p} = getelementptr i8, ptr {p}, i64 8");
           let _ = writeln!(self.out, "  store i64 {}, ptr {sz_p}", nl.total_size);
           let _ = writeln!(self.out, "  {payload_p} = getelementptr i8, ptr {p}, i64 16");
@@ -7862,7 +7867,13 @@ declare i64 @gob_hob_wake(ptr, ptr)
 
 /// Identifies non-escaping local `StructNew`/`EnumNew` definitions that can be stack-allocated
 /// in the function entry block so LLVM SROA promotes their fields straight into CPU registers.
-fn find_stack_promotable_allocs(ir_fn: &IrFunction, layouts: &NativeLayouts) -> HashMap<LocalId, u64> {
+const MAX_STACK_PROMOTE_BYTES: u64 = 4096;
+
+fn find_stack_promotable_allocs(
+  ir_fn: &IrFunction,
+  structs: &[gobln_ir::StructLayout],
+  layouts: &NativeLayouts,
+) -> HashMap<LocalId, u64> {
   // Find blocks that are part of loops (any block with >= 2 predecessors or backward jump target).
   let mut pred_counts = vec![0usize; ir_fn.blocks.len()];
   let mut back_edge_targets = HashSet::new();
@@ -7892,6 +7903,7 @@ fn find_stack_promotable_allocs(ir_fn: &IrFunction, layouts: &NativeLayouts) -> 
   }
 
   let mut candidates: HashMap<LocalId, u64> = HashMap::new();
+  let mut vecget_candidates: HashMap<LocalId, (usize, usize)> = HashMap::new();
   let mut def_count: HashMap<LocalId, usize> = HashMap::new();
   let mut disqualified: HashSet<LocalId> = HashSet::new();
   for &(lid, _, _) in &ir_fn.params {
@@ -7900,7 +7912,7 @@ fn find_stack_promotable_allocs(ir_fn: &IrFunction, layouts: &NativeLayouts) -> 
 
   for (bi, bb) in ir_fn.blocks.iter().enumerate() {
     let in_potential_loop = back_edge_targets.contains(&(bi as u32));
-    for inst in &bb.insts {
+    for (ii, inst) in bb.insts.iter().enumerate() {
       // Count ALL definitions of every local (not just StructNew/EnumNew) so a local
       // defined by both a StructNew/EnumNew and another instruction (e.g. Copy on a
       // sibling branch) is never misclassified as stack-promotable (which would elide
@@ -7931,6 +7943,17 @@ fn find_stack_promotable_allocs(ir_fn: &IrFunction, layouts: &NativeLayouts) -> 
             candidates.insert(*dst, layouts.enums[enum_id.0 as usize].variants[*tag as usize].total_size);
           } else {
             disqualified.insert(*dst);
+          }
+        }
+        IrInst::VecGetRaw { dst, elem_ty, .. } => {
+          if let Some(pod_sid) = gobln_ir::is_inline_pod_struct(structs, *elem_ty) {
+            let sz = layouts.structs[pod_sid.0 as usize].total_size;
+            if sz <= MAX_STACK_PROMOTE_BYTES {
+              candidates.insert(*dst, sz);
+              vecget_candidates.insert(*dst, (bi, ii));
+            } else {
+              disqualified.insert(*dst);
+            }
           }
         }
         _ => {}
@@ -8020,6 +8043,102 @@ fn find_stack_promotable_allocs(ir_fn: &IrFunction, layouts: &NativeLayouts) -> 
         }
       }
       _ => {}
+    }
+  }
+
+  // Strict whitelist + loop-entry non-liveness guard for `VecGetRaw` POD stack slots:
+  // a candidate may only be read by `StructGet` / `RcInc` / `RcDec` / `RcIsUnique`, and
+  // its value must not be reachable from its defining block's entry before re-execution
+  // of the `VecGetRaw` (preventing loop-carried aliasing of the single entry-block alloca).
+  if !vecget_candidates.is_empty() {
+    for bb in &ir_fn.blocks {
+      for inst in &bb.insts {
+        let allowed = matches!(
+          inst,
+          IrInst::StructGet { .. }
+            | IrInst::RcInc { .. }
+            | IrInst::RcDec { .. }
+            | IrInst::RcIsUnique { .. }
+        );
+        if !allowed {
+          for u in gobln_ir::effects::inst_uses(inst) {
+            if vecget_candidates.contains_key(&u) {
+              disqualified.insert(u);
+            }
+          }
+        }
+      }
+      match &bb.term {
+        Terminator::Branch { cond, .. } => {
+          if vecget_candidates.contains_key(cond) {
+            disqualified.insert(*cond);
+          }
+        }
+        Terminator::Switch { scrutinee, .. } => {
+          if vecget_candidates.contains_key(scrutinee) {
+            disqualified.insert(*scrutinee);
+          }
+        }
+        Terminator::Return { value: Some(v) } => {
+          if vecget_candidates.contains_key(v) {
+            disqualified.insert(*v);
+          }
+        }
+        Terminator::ReturnMulti { values } => {
+          for v in values {
+            if vecget_candidates.contains_key(v) {
+              disqualified.insert(*v);
+            }
+          }
+        }
+        Terminator::Jump { .. } | Terminator::Return { value: None } | Terminator::Trap { .. } | Terminator::Unreachable => {}
+      }
+    }
+    for (&cand, &(def_bi, def_ii)) in &vecget_candidates {
+      if disqualified.contains(&cand) || def_count.get(&cand).copied().unwrap_or(0) != 1 {
+        continue;
+      }
+      // If `cand` is used before `def_ii` in `def_bi`, or reachable from `def_bi` entry
+      // via a path that skips `(def_bi, def_ii)`, it could be live across an iteration.
+      let mut visited: HashSet<usize> = HashSet::new();
+      let mut work = vec![def_bi];
+      let mut live_at_def_entry = false;
+      while let Some(bi) = work.pop() {
+        if !visited.insert(bi) {
+          continue;
+        }
+        let bb = &ir_fn.blocks[bi];
+        let limit = if bi == def_bi { def_ii } else { bb.insts.len() };
+        for inst in &bb.insts[..limit] {
+          if gobln_ir::effects::inst_uses(inst).contains(&cand) {
+            live_at_def_entry = true;
+            break;
+          }
+        }
+        if live_at_def_entry {
+          break;
+        }
+        if bi == def_bi {
+          continue; // stopped at `def_ii`
+        }
+        match &bb.term {
+          Terminator::Jump { target } => work.push(target.0 as usize),
+          Terminator::Branch { then_bb, else_bb, .. } => {
+            work.push(then_bb.0 as usize);
+            work.push(else_bb.0 as usize);
+          }
+          Terminator::Switch { cases, default, .. } => {
+            for &(_, t) in cases {
+              work.push(t.0 as usize);
+            }
+            work.push(default.0 as usize);
+          }
+          Terminator::Return { .. } | Terminator::ReturnMulti { .. } | Terminator::Trap { .. } | Terminator::Unreachable => {}
+        }
+      }
+      if live_at_def_entry {
+        disqualified.insert(cand);
+      }
     }
   }
 
@@ -8980,6 +9099,92 @@ int main(void) {
     assert!(
       opt.contains("ret i64 3"),
       "expected O3 to preserve vec len == 3 across gob_alloc_uninit + gob_vec_get_bytes:\n{opt}"
+    );
+  }
+
+  #[test]
+  fn vec_get_raw_uses_alloca_and_enables_len_fold_across_helper_under_o3() {
+    use gobln_ir::{FieldLayout, StructId, StructLayout};
+    let l = |i| LocalId(i);
+    let sid = StructId(0);
+    let pod_ty = IrType::StructPtr(sid);
+    let helper_insts = vec![
+      IrInst::ConstI64 { dst: l(1), val: 0 },
+      IrInst::VecGetRaw { dst: l(2), vec: l(0), index: l(1), index_ty: IrType::I64, elem_ty: pod_ty },
+      IrInst::StructGet { dst: l(3), base: l(2), struct_id: sid, field_idx: 0 },
+      IrInst::RcDec { ptr: l(2), kind: RcKind::Simple },
+    ];
+    let caller_insts = vec![
+      IrInst::StructNew { dst: l(1), struct_id: sid, fields: vec![l(0), l(0)] },
+      IrInst::VecNew { dst: l(2), elem_ty: pod_ty },
+      IrInst::VecPush { dst: l(3), vec: l(2), val: l(1), elem_ty: pod_ty },
+      IrInst::VecPush { dst: l(4), vec: l(3), val: l(1), elem_ty: pod_ty },
+      IrInst::VecPush { dst: l(5), vec: l(4), val: l(1), elem_ty: pod_ty },
+      IrInst::Call { dst: Some(l(6)), func: FuncId(0), args: vec![l(5)] },
+      IrInst::VecLen { dst: l(7), vec: l(5) },
+    ];
+    let mut ir = make_module(
+      vec![IrType::VecPtr, IrType::I64, pod_ty, IrType::I64],
+      vec![(l(0), IrType::VecPtr)],
+      helper_insts,
+      l(3),
+    );
+    ir.functions[0].name = "read_first".to_string();
+    ir.functions.push(IrFunction {
+      id: FuncId(1),
+      name: "caller".to_string(),
+      params: vec![(l(0), IrType::I64, Ownership::Owned)],
+      ret_type: IrType::I64,
+      locals: vec![
+        IrType::I64,
+        pod_ty,
+        IrType::VecPtr,
+        IrType::VecPtr,
+        IrType::VecPtr,
+        IrType::VecPtr,
+        IrType::I64,
+        IrType::I64,
+      ],
+      blocks: vec![BasicBlock {
+        id: BlockId(0),
+        inst_locs: vec![None; caller_insts.len()],
+        insts: caller_insts,
+        term: Terminator::Return { value: Some(l(7)) },
+      }],
+      effects: Default::default(),
+    });
+    ir.structs.push(StructLayout {
+      id: sid,
+      name: "Pair".to_string(),
+      is_c_repr: false,
+      is_closure_env: false,
+      total_size: 24,
+      fields: vec![
+        FieldLayout { name: "a".to_string(), ty: IrType::I64, offset: 8, size: 8 },
+        FieldLayout { name: "b".to_string(), ty: IrType::I64, offset: 16, size: 8 },
+      ],
+    });
+    ir.entry_func = None;
+    ir.exports = vec![("caller".to_string(), FuncId(1))];
+    let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
+    let helper_raw = raw_ll
+      .split("@__gob_fn_0_read_first(")
+      .nth(1)
+      .and_then(|s| s.split("\n}\n").next())
+      .expect("read_first helper in raw IR");
+    assert!(
+      helper_raw.contains("alloca [32 x i8], align 16"),
+      "expected entry-block alloca in read_first:\n{helper_raw}"
+    );
+    assert!(
+      !helper_raw.contains("gob_alloc_uninit") && !helper_raw.contains("gob_free"),
+      "expected zero heap alloc/free in read_first:\n{helper_raw}"
+    );
+    let opt = crate::optimize_llvm_ir(&raw_ll, crate::OptLevel::O3)
+      .expect("optimized IR must be valid");
+    assert!(
+      opt.contains("ret i64 3"),
+      "expected O3 to fold caller vec.len() to 3 across read_first:\n{opt}"
     );
   }
 }
