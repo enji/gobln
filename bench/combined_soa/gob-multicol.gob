@@ -1,0 +1,36 @@
+type Body = (x: f32, y: f32, vx: f32, vy: f32);
+
+fn step_bodies(s: SoaVec[Body], eps: f32, dt: f32, k: f32) -> SoaVec[Body] {
+  s.x.zip(s.y).zip(s.vx).zip(s.vy).map(|x, y, vx, vy| {
+    let r2 = x.fma(x, y.fma(y, eps));
+    let inv_r = (r2 > eps).select(r2.rsqrt_approx(), 0.0f32);
+    let inv_r3 = inv_r * inv_r * inv_r;
+    let ax = k * x * inv_r3;
+    (ax.fma(dt, vx), vy)
+  }).write_cols(s, s.vx, s.vy)
+}
+
+fn checksum(s: SoaVec[Body]) -> f32 {
+  s.vx.zip(s.x).map(|vx, x| vx.fma(vx, x)).sum_reassoc()
+}
+
+fn main() with(Console) {
+  let n = 100000usize;
+  let eps = 0.0001f32;
+  let dt = 0.01f32;
+  let k = -1.0f32;
+  let s0: SoaVec[Body] = soa::with_capacity[Body](n);
+  let s_init = (0usize..n).fold(s0, |acc, i| {
+    let fi = (i as f32) * 0.001f32 + 1.0f32;
+    let x = if i < 10usize { 0.0f32 } else { fi };
+    let y = if i < 10usize { 0.0f32 } else { fi * 0.75f32 + 0.5f32 };
+    let vx = if i < 10usize { 0.5f32 } else { (i as f32) * 0.0001f32 };
+    let vy = if i < 10usize { -0.25f32 } else { 0.0f32 };
+    acc.push(Body(x, y, vx, vy))
+  });
+  let s_final = (0usize..4000usize).fold(s_init, |acc, _step| {
+    step_bodies(acc, eps, dt, k)
+  });
+  let sum = checksum(s_final);
+  println("{s_final.vx[0]} {s_final.vx[50000]} {s_final.vx[99999]} {sum}");
+}
