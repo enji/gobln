@@ -859,3 +859,45 @@ fn main() with(Console) {
   let out = run_wasi_raw("f32x8_fma_trap", src);
   assert!(!out.status.success(), "expected Wasm trap for f32x8 fma");
 }
+
+#[test]
+fn soa_col_simd_hoisted_align32_and_alias_scope_ir() {
+  let src = r#"
+type Body = (x: f32, y: f32, vx: f32);
+
+fn step(s: SoaVec[Body]) -> SoaVec[Body] {
+  let chunks = soa::len(s) / 8usize;
+  (0usize..chunks).fold(s, |acc, ci| {
+    let idx = ci * 8usize;
+    let x = acc.col_load_f32x8(acc.x, idx);
+    let y = acc.col_load_f32x8(acc.y, idx);
+    let vx = acc.col_load_f32x8(acc.vx, idx);
+    acc.col_store_f32x8(acc.vx, idx, vx + x + y)
+  })
+}
+
+fn main() with(Console) {
+  let s0: SoaVec[Body] = soa::with_capacity[Body](16usize);
+  let s = (0usize..16usize).fold(s0, |acc, i| acc.push(Body(i as f32, 1.0f32, 0.0f32)));
+  let s2 = step(s);
+  println("{s2.vx[0]} {s2.vx[7]} {s2.vx[15]}");
+}
+"#;
+  let out = run_native("soa_align32_noalias", src);
+  assert_eq!(out.trim(), "1.0 8.0 16.0");
+
+  let ast = parse_source("soa_align32_ir.gob", src).expect("parse ok");
+  let typed = check_program("soa_align32_ir.gob", src, &ast).expect("typecheck ok");
+  let ir = lower_program(&typed);
+  let ll = emit_llvm_ir(&ir, EmitMode::Executable);
+  assert!(
+    ll.contains("load <8 x float>, ptr") && ll.contains(", align 32, !alias.scope !"),
+    "expected align 32 + !alias.scope on counted f32x8 SoaColLoadSimd:\n{ll}"
+  );
+  assert!(
+    ll.contains("store <8 x float>") && ll.contains(", align 32, !alias.scope !"),
+    "expected align 32 + !alias.scope on counted f32x8 SoaColStoreSimd"
+  );
+  assert!(ll.contains(", !noalias !"), "expected !noalias metadata on distinct columns");
+  assert!(ll.contains("distinct !{"), "expected distinct alias domain/scope nodes");
+}

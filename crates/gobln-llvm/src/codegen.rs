@@ -92,6 +92,12 @@ struct LlvmEmitter<'a> {
   /// Per-column `SoaColArg` metadata for outlined `__gob_soa_fused_*` functions so
   /// `try_emit_soa_ssa` attaches `noalias` only where guaranteed sound.
   soa_col_attrs: HashMap<FuncId, Vec<gobln_ir::SoaColArg>>,
+  /// Next LLVM metadata node id (starts at 20, strictly above TBAA `!0..=!19`).
+  next_meta_id: u32,
+  /// Accumulated `!alias.scope` / `!noalias` metadata definitions appended at module end.
+  alias_meta_defs: String,
+  /// Maps `(func_id, domain_id, col)` -> `(scope_list_meta_id, noalias_list_meta_id)`.
+  soa_alias_list_cache: HashMap<(FuncId, u32, u32), (u32, u32)>,
 }
 
 impl<'a> LlvmEmitter<'a> {
@@ -226,6 +232,9 @@ impl<'a> LlvmEmitter<'a> {
       ssa_locals: None,
       soa_entry_slots: HashMap::new(),
       soa_col_attrs,
+      next_meta_id: 20,
+      alias_meta_defs: String::new(),
+      soa_alias_list_cache: HashMap::new(),
     }
   }
 
@@ -305,6 +314,7 @@ impl<'a> LlvmEmitter<'a> {
     }
     self.emit_c_main();
     self.out.push_str(TBAA_METADATA_DEFS);
+    self.out.push_str(&self.alias_meta_defs);
 
     std::mem::take(&mut self.out)
   }
@@ -1116,10 +1126,70 @@ declare i64 @gob_hob_wake(ptr, ptr)
     true
   }
 
+  fn register_fn_soa_alias_scopes(&mut self, ir_fn: &IrFunction) {
+    let mut dom_cols: HashMap<u32, std::collections::BTreeSet<u32>> = HashMap::new();
+    for bb in &ir_fn.blocks {
+      for inst in &bb.insts {
+        if let IrInst::SoaColLoadSimd {
+          alias_scope: Some((d, c)),
+          ..
+        }
+        | IrInst::SoaColStoreSimd {
+          alias_scope: Some((d, c)),
+          ..
+        } = *inst
+        {
+          dom_cols.entry(d).or_default().insert(c);
+        }
+      }
+    }
+    let mut doms: Vec<u32> = dom_cols.keys().copied().collect();
+    doms.sort();
+    for d in doms {
+      let cols: Vec<u32> = dom_cols[&d].iter().copied().collect();
+      if cols.len() < 2 {
+        continue;
+      }
+      let dom_id = self.next_meta_id;
+      self.next_meta_id += 1;
+      let _ = writeln!(
+        self.alias_meta_defs,
+        "!{dom_id} = distinct !{{!{dom_id}, !\"gob_soa_dom_{}_{d}\"}}",
+        ir_fn.id.0
+      );
+      let mut col_scope_ids: Vec<(u32, u32)> = Vec::with_capacity(cols.len());
+      for c in cols {
+        let sid = self.next_meta_id;
+        self.next_meta_id += 1;
+        let _ = writeln!(
+          self.alias_meta_defs,
+          "!{sid} = distinct !{{!{sid}, !{dom_id}, !\"col_{c}\"}}"
+        );
+        col_scope_ids.push((c, sid));
+      }
+      for &(c, sid) in &col_scope_ids {
+        let scope_list_id = self.next_meta_id;
+        self.next_meta_id += 1;
+        let _ = writeln!(self.alias_meta_defs, "!{scope_list_id} = !{{!{sid}}}");
+        let noalias_list_id = self.next_meta_id;
+        self.next_meta_id += 1;
+        let others: Vec<String> = col_scope_ids
+          .iter()
+          .filter(|(oc, _)| *oc != c)
+          .map(|(_, osid)| format!("!{osid}"))
+          .collect();
+        let _ = writeln!(self.alias_meta_defs, "!{noalias_list_id} = !{{{}}}", others.join(", "));
+        self.soa_alias_list_cache
+          .insert((ir_fn.id, d, c), (scope_list_id, noalias_list_id));
+      }
+    }
+  }
+
   fn emit_function(&mut self, ir_fn: &IrFunction) {
     if self.try_emit_soa_ssa(ir_fn) || self.try_emit_soa_fold_ssa(ir_fn) {
       return;
     }
+    self.register_fn_soa_alias_scopes(ir_fn);
     let sym = self.fn_sym(ir_fn.id);
     let ret_ty = if let Some(tys) = ir_fn.ret_multi_types(&self.ir.structs) {
       let parts: Vec<&str> = tys.iter().map(|&t| llvm_ty(t)).collect();
@@ -1557,7 +1627,10 @@ declare i64 @gob_hob_wake(ptr, ptr)
         // Clamp to `i64::MAX` since the fused loop header compares `icmp slt i64 %idx, %n`.
         let _ = writeln!(self.out, "  {clamped_check} = icmp sgt i128 {raw_len}, 9223372036854775807");
         let _ = writeln!(self.out, "  {len_trunc} = trunc i128 {raw_len} to i64");
-        let _ = writeln!(self.out, "  {pos_len} = select i1 {clamped_check}, i64 9223372036854775807, i64 {len_trunc}");
+        let _ = writeln!(
+          self.out,
+          "  {pos_len} = select i1 {clamped_check}, i64 9223372036854775807, i64 {len_trunc}"
+        );
         let _ = writeln!(self.out, "  {rlen} = select i1 {ok}, i64 {pos_len}, i64 0");
         (rlen, sv)
       }
@@ -1587,7 +1660,10 @@ declare i64 @gob_hob_wake(ptr, ptr)
   fn emit_vec_ensure_unique_preserving_len(&mut self, vp: &str, extra_cap: &str) -> (String, String, String) {
     let old_len = self.emit_vec_len_inline(vp, true);
     let new_ptr = self.tmp();
-    let _ = writeln!(self.out, "  {new_ptr} = call ptr @gob_vec_ensure_unique(ptr {vp}, i64 {extra_cap})");
+    let _ = writeln!(
+      self.out,
+      "  {new_ptr} = call ptr @gob_vec_ensure_unique(ptr {vp}, i64 {extra_cap})"
+    );
     let (new_len, end_label) = self.emit_vec_len_inline_with_label(&new_ptr, true);
     let len_eq = self.tmp();
     let _ = writeln!(self.out, "  {len_eq} = icmp eq i64 {new_len}, {old_len}");
@@ -6094,19 +6170,26 @@ declare i64 @gob_hob_wake(ptr, ptr)
         col_ptr,
         idx,
         ty,
+        align,
+        alias_scope,
       } => {
         let cp = self.load_local(ir_fn, *col_ptr);
         let ix = self.load_as_i64(ir_fn, *idx);
-        let (elt, vt, al) = match *ty {
-          IrType::F32x4 => ("float", "<4 x float>", 4),
-          IrType::F32x8 => ("float", "<8 x float>", 4),
-          IrType::F64x2 => ("double", "<2 x double>", 8),
+        let (elt, vt, default_al) = match *ty {
+          IrType::F32x4 => ("float", "<4 x float>", 4u32),
+          IrType::F32x8 => ("float", "<8 x float>", 4u32),
+          IrType::F64x2 => ("double", "<2 x double>", 8u32),
           _ => unreachable!("unexpected SIMD type in SoaColLoadSimd: {ty:?}"),
         };
+        let al = (*align).max(default_al);
+        let meta = alias_scope
+          .and_then(|(d, c)| self.soa_alias_list_cache.get(&(ir_fn.id, d, c)))
+          .map(|(sc, na)| format!(", !alias.scope !{sc}, !noalias !{na}"))
+          .unwrap_or_default();
         let ep = self.tmp();
         let val = self.tmp();
         let _ = writeln!(self.out, "  {ep} = getelementptr {elt}, ptr {cp}, i64 {ix}");
-        let _ = writeln!(self.out, "  {val} = load {vt}, ptr {ep}, align {al}");
+        let _ = writeln!(self.out, "  {val} = load {vt}, ptr {ep}, align {al}{meta}");
         self.store_local(ir_fn, *dst, &val);
       }
       IrInst::SoaColStoreSimd {
@@ -6114,19 +6197,26 @@ declare i64 @gob_hob_wake(ptr, ptr)
         idx,
         val,
         ty,
+        align,
+        alias_scope,
       } => {
         let cp = self.load_local(ir_fn, *col_ptr);
         let ix = self.load_as_i64(ir_fn, *idx);
         let vv = self.load_local(ir_fn, *val);
-        let (elt, vt, al) = match *ty {
-          IrType::F32x4 => ("float", "<4 x float>", 4),
-          IrType::F32x8 => ("float", "<8 x float>", 4),
-          IrType::F64x2 => ("double", "<2 x double>", 8),
+        let (elt, vt, default_al) = match *ty {
+          IrType::F32x4 => ("float", "<4 x float>", 4u32),
+          IrType::F32x8 => ("float", "<8 x float>", 4u32),
+          IrType::F64x2 => ("double", "<2 x double>", 8u32),
           _ => unreachable!("unexpected SIMD type in SoaColStoreSimd: {ty:?}"),
         };
+        let al = (*align).max(default_al);
+        let meta = alias_scope
+          .and_then(|(d, c)| self.soa_alias_list_cache.get(&(ir_fn.id, d, c)))
+          .map(|(sc, na)| format!(", !alias.scope !{sc}, !noalias !{na}"))
+          .unwrap_or_default();
         let ep = self.tmp();
         let _ = writeln!(self.out, "  {ep} = getelementptr {elt}, ptr {cp}, i64 {ix}");
-        let _ = writeln!(self.out, "  store {vt} {vv}, ptr {ep}, align {al}");
+        let _ = writeln!(self.out, "  store {vt} {vv}, ptr {ep}, align {al}{meta}");
       }
       IrInst::SoaMapCol {
         dst,
@@ -6487,25 +6577,14 @@ declare i64 @gob_hob_wake(ptr, ptr)
         }
         self.store_local(ir_fn, *dst, &cur);
       }
-      IrInst::SimdExtract {
-        dst,
-        vec,
-        lane,
-        vec_ty,
-      } => {
+      IrInst::SimdExtract { dst, vec, lane, vec_ty } => {
         let vv = self.load_local(ir_fn, *vec);
         let vt = llvm_ty(*vec_ty);
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = extractelement {vt} {vv}, i32 {lane}");
         self.store_local(ir_fn, *dst, &t);
       }
-      IrInst::SimdBinOp {
-        dst,
-        op,
-        lhs,
-        rhs,
-        ty,
-      } => {
+      IrInst::SimdBinOp { dst, op, lhs, rhs, ty } => {
         let l = self.load_local(ir_fn, *lhs);
         let r = self.load_local(ir_fn, *rhs);
         let (vt, suf) = match *ty {
@@ -6580,10 +6659,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
           _ => unreachable!("unexpected SIMD type in SimdFma: {ty:?}"),
         };
         let t = self.tmp();
-        let _ = writeln!(
-          self.out,
-          "  {t} = call {vt} @llvm.fma.{suf}({vt} {av}, {vt} {bv}, {vt} {cv})"
-        );
+        let _ = writeln!(self.out, "  {t} = call {vt} @llvm.fma.{suf}({vt} {av}, {vt} {bv}, {vt} {cv})");
         self.store_local(ir_fn, *dst, &t);
       }
       IrInst::SimdSum {
@@ -6620,13 +6696,7 @@ declare i64 @gob_hob_wake(ptr, ptr)
           self.store_local(ir_fn, *dst, &acc);
         }
       }
-      IrInst::SimdCmp {
-        dst,
-        op,
-        lhs,
-        rhs,
-        ty,
-      } => {
+      IrInst::SimdCmp { dst, op, lhs, rhs, ty } => {
         let l = self.load_local(ir_fn, *lhs);
         let r = self.load_local(ir_fn, *rhs);
         let vt = llvm_ty(*ty);
@@ -8424,10 +8494,7 @@ fn find_stack_promotable_allocs(
       for inst in &bb.insts {
         let allowed = matches!(
           inst,
-          IrInst::StructGet { .. }
-            | IrInst::RcInc { .. }
-            | IrInst::RcDec { .. }
-            | IrInst::RcIsUnique { .. }
+          IrInst::StructGet { .. } | IrInst::RcInc { .. } | IrInst::RcDec { .. } | IrInst::RcIsUnique { .. }
         );
         if !allowed {
           for u in gobln_ir::effects::inst_uses(inst) {
@@ -8549,7 +8616,9 @@ fn zero_literal(ty: IrType) -> &'static str {
     | IrType::Usize
     | IrType::EnumScalar(_) => "0",
     IrType::F32 | IrType::F64 => "0.0",
-    IrType::FnPtr | IrType::F32x4 | IrType::F32x8 | IrType::F64x2 | IrType::Boolx4 | IrType::Boolx8 | IrType::Boolx2 => "zeroinitializer",
+    IrType::FnPtr | IrType::F32x4 | IrType::F32x8 | IrType::F64x2 | IrType::Boolx4 | IrType::Boolx8 | IrType::Boolx2 => {
+      "zeroinitializer"
+    }
     _ => "null",
   }
 }
@@ -9337,16 +9406,11 @@ int main(void) {
     let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
     assert_eq!(raw_ll.matches("declare void @llvm.assume(i1)").count(), 1);
     assert!(
-      raw_ll.contains("call ptr @gob_vec_ensure_unique(")
-        && raw_ll.contains("call void @llvm.assume(i1"),
+      raw_ll.contains("call ptr @gob_vec_ensure_unique(") && raw_ll.contains("call void @llvm.assume(i1"),
       "expected ensure_unique to emit @llvm.assume:\n{raw_ll}"
     );
-    let opt = crate::optimize_llvm_ir(&raw_ll, crate::OptLevel::O3)
-      .expect("optimized IR with @llvm.assume must be valid");
-    let before_call = opt
-      .split("call ptr @gob_vec_ensure_unique(")
-      .next()
-      .expect("ensure_unique call in optimized IR");
+    let opt = crate::optimize_llvm_ir(&raw_ll, crate::OptLevel::O3).expect("optimized IR with @llvm.assume must be valid");
+    let before_call = opt.split("call ptr @gob_vec_ensure_unique(").next().expect("ensure_unique call in optimized IR");
     let pre_len = before_call
       .lines()
       .rev()
@@ -9356,10 +9420,7 @@ int main(void) {
         rhs.starts_with("phi i64").then_some(lhs)
       })
       .expect("expected pre-call vec len phi in optimized IR");
-    let after_call = opt
-      .split("call ptr @gob_vec_ensure_unique(")
-      .nth(1)
-      .expect("ensure_unique call in optimized IR");
+    let after_call = opt.split("call ptr @gob_vec_ensure_unique(").nth(1).expect("ensure_unique call in optimized IR");
     assert!(
       after_call.contains(&format!("ret i64 {pre_len}")),
       "expected O3 to return pre-call len {pre_len} across ensure_unique:\n{opt}"
@@ -9370,10 +9431,28 @@ int main(void) {
   fn vec_new_and_push_constant_fold_len_under_o3() {
     let l = |i| LocalId(i);
     let insts = vec![
-      IrInst::VecNew { dst: l(1), elem_ty: IrType::I64 },
-      IrInst::VecPush { dst: l(2), vec: l(1), val: l(0), elem_ty: IrType::I64 },
-      IrInst::VecPush { dst: l(3), vec: l(2), val: l(0), elem_ty: IrType::I64 },
-      IrInst::VecPush { dst: l(4), vec: l(3), val: l(0), elem_ty: IrType::I64 },
+      IrInst::VecNew {
+        dst: l(1),
+        elem_ty: IrType::I64,
+      },
+      IrInst::VecPush {
+        dst: l(2),
+        vec: l(1),
+        val: l(0),
+        elem_ty: IrType::I64,
+      },
+      IrInst::VecPush {
+        dst: l(3),
+        vec: l(2),
+        val: l(0),
+        elem_ty: IrType::I64,
+      },
+      IrInst::VecPush {
+        dst: l(4),
+        vec: l(3),
+        val: l(0),
+        elem_ty: IrType::I64,
+      },
       IrInst::ConstI64 { dst: l(5), val: 0 },
       IrInst::VecEnsureUnique {
         dst: l(6),
@@ -9401,8 +9480,7 @@ int main(void) {
     ir.entry_func = None;
     ir.exports = vec![("vec_new_push3_len".to_string(), FuncId(0))];
     let raw_ll = emit_llvm_ir(&ir, EmitMode::Executable);
-    let opt = crate::optimize_llvm_ir(&raw_ll, crate::OptLevel::O3)
-      .expect("optimized IR must be valid");
+    let opt = crate::optimize_llvm_ir(&raw_ll, crate::OptLevel::O3).expect("optimized IR must be valid");
     assert!(
       opt.contains("ret i64 3"),
       "expected O3 to constant-fold vec_new + 3x push + ensure_unique len to 3:\n{opt}"
@@ -9416,13 +9494,41 @@ int main(void) {
     let sid = StructId(0);
     let pod_ty = IrType::StructPtr(sid);
     let insts = vec![
-      IrInst::StructNew { dst: l(1), struct_id: sid, fields: vec![l(0), l(0)] },
-      IrInst::VecNew { dst: l(2), elem_ty: pod_ty },
-      IrInst::VecPush { dst: l(3), vec: l(2), val: l(1), elem_ty: pod_ty },
-      IrInst::VecPush { dst: l(4), vec: l(3), val: l(1), elem_ty: pod_ty },
-      IrInst::VecPush { dst: l(5), vec: l(4), val: l(1), elem_ty: pod_ty },
+      IrInst::StructNew {
+        dst: l(1),
+        struct_id: sid,
+        fields: vec![l(0), l(0)],
+      },
+      IrInst::VecNew {
+        dst: l(2),
+        elem_ty: pod_ty,
+      },
+      IrInst::VecPush {
+        dst: l(3),
+        vec: l(2),
+        val: l(1),
+        elem_ty: pod_ty,
+      },
+      IrInst::VecPush {
+        dst: l(4),
+        vec: l(3),
+        val: l(1),
+        elem_ty: pod_ty,
+      },
+      IrInst::VecPush {
+        dst: l(5),
+        vec: l(4),
+        val: l(1),
+        elem_ty: pod_ty,
+      },
       IrInst::ConstI64 { dst: l(6), val: 0 },
-      IrInst::VecGetRaw { dst: l(7), vec: l(5), index: l(6), index_ty: IrType::I64, elem_ty: pod_ty },
+      IrInst::VecGetRaw {
+        dst: l(7),
+        vec: l(5),
+        index: l(6),
+        index_ty: IrType::I64,
+        elem_ty: pod_ty,
+      },
       IrInst::VecLen { dst: l(8), vec: l(5) },
     ];
     let mut ir = make_module(
@@ -9448,8 +9554,18 @@ int main(void) {
       is_closure_env: false,
       total_size: 24,
       fields: vec![
-        FieldLayout { name: "a".to_string(), ty: IrType::I64, offset: 8, size: 8 },
-        FieldLayout { name: "b".to_string(), ty: IrType::I64, offset: 16, size: 8 },
+        FieldLayout {
+          name: "a".to_string(),
+          ty: IrType::I64,
+          offset: 8,
+          size: 8,
+        },
+        FieldLayout {
+          name: "b".to_string(),
+          ty: IrType::I64,
+          offset: 16,
+          size: 8,
+        },
       ],
     });
     ir.entry_func = None;
@@ -9463,8 +9579,7 @@ int main(void) {
     assert!(raw_ll.contains(
       "declare noalias nonnull ptr @gob_alloc_uninit(i64) \"alloc-family\"=\"gob_alloc\" allockind(\"alloc,uninitialized\") allocsize(0) memory(inaccessiblemem: readwrite)"
     ));
-    let opt = crate::optimize_llvm_ir(&raw_ll, crate::OptLevel::O3)
-      .expect("optimized IR must be valid");
+    let opt = crate::optimize_llvm_ir(&raw_ll, crate::OptLevel::O3).expect("optimized IR must be valid");
     assert!(
       opt.contains("ret i64 3"),
       "expected O3 to preserve vec len == 3 across gob_alloc_uninit + gob_vec_get_bytes:\n{opt}"
@@ -9479,17 +9594,57 @@ int main(void) {
     let pod_ty = IrType::StructPtr(sid);
     let helper_insts = vec![
       IrInst::ConstI64 { dst: l(1), val: 0 },
-      IrInst::VecGetRaw { dst: l(2), vec: l(0), index: l(1), index_ty: IrType::I64, elem_ty: pod_ty },
-      IrInst::StructGet { dst: l(3), base: l(2), struct_id: sid, field_idx: 0 },
-      IrInst::RcDec { ptr: l(2), kind: RcKind::Simple },
+      IrInst::VecGetRaw {
+        dst: l(2),
+        vec: l(0),
+        index: l(1),
+        index_ty: IrType::I64,
+        elem_ty: pod_ty,
+      },
+      IrInst::StructGet {
+        dst: l(3),
+        base: l(2),
+        struct_id: sid,
+        field_idx: 0,
+      },
+      IrInst::RcDec {
+        ptr: l(2),
+        kind: RcKind::Simple,
+      },
     ];
     let caller_insts = vec![
-      IrInst::StructNew { dst: l(1), struct_id: sid, fields: vec![l(0), l(0)] },
-      IrInst::VecNew { dst: l(2), elem_ty: pod_ty },
-      IrInst::VecPush { dst: l(3), vec: l(2), val: l(1), elem_ty: pod_ty },
-      IrInst::VecPush { dst: l(4), vec: l(3), val: l(1), elem_ty: pod_ty },
-      IrInst::VecPush { dst: l(5), vec: l(4), val: l(1), elem_ty: pod_ty },
-      IrInst::Call { dst: Some(l(6)), func: FuncId(0), args: vec![l(5)] },
+      IrInst::StructNew {
+        dst: l(1),
+        struct_id: sid,
+        fields: vec![l(0), l(0)],
+      },
+      IrInst::VecNew {
+        dst: l(2),
+        elem_ty: pod_ty,
+      },
+      IrInst::VecPush {
+        dst: l(3),
+        vec: l(2),
+        val: l(1),
+        elem_ty: pod_ty,
+      },
+      IrInst::VecPush {
+        dst: l(4),
+        vec: l(3),
+        val: l(1),
+        elem_ty: pod_ty,
+      },
+      IrInst::VecPush {
+        dst: l(5),
+        vec: l(4),
+        val: l(1),
+        elem_ty: pod_ty,
+      },
+      IrInst::Call {
+        dst: Some(l(6)),
+        func: FuncId(0),
+        args: vec![l(5)],
+      },
       IrInst::VecLen { dst: l(7), vec: l(5) },
     ];
     let mut ir = make_module(
@@ -9529,8 +9684,18 @@ int main(void) {
       is_closure_env: false,
       total_size: 24,
       fields: vec![
-        FieldLayout { name: "a".to_string(), ty: IrType::I64, offset: 8, size: 8 },
-        FieldLayout { name: "b".to_string(), ty: IrType::I64, offset: 16, size: 8 },
+        FieldLayout {
+          name: "a".to_string(),
+          ty: IrType::I64,
+          offset: 8,
+          size: 8,
+        },
+        FieldLayout {
+          name: "b".to_string(),
+          ty: IrType::I64,
+          offset: 16,
+          size: 8,
+        },
       ],
     });
     ir.entry_func = None;
@@ -9549,8 +9714,7 @@ int main(void) {
       !helper_raw.contains("gob_alloc_uninit") && !helper_raw.contains("gob_free"),
       "expected zero heap alloc/free in read_first:\n{helper_raw}"
     );
-    let opt = crate::optimize_llvm_ir(&raw_ll, crate::OptLevel::O3)
-      .expect("optimized IR must be valid");
+    let opt = crate::optimize_llvm_ir(&raw_ll, crate::OptLevel::O3).expect("optimized IR must be valid");
     assert!(
       opt.contains("ret i64 3"),
       "expected O3 to fold caller vec.len() to 3 across read_first:\n{opt}"
@@ -9631,8 +9795,20 @@ int main(void) {
           src_vecs: vec![],
           src_vec_kinds: vec![],
           cols: vec![
-            SoaColArg { kind: FusedBufKind::VecBuf, vec_slot: 0, col_idx: 0, is_writable: true, noalias: true },
-            SoaColArg { kind: FusedBufKind::VecBuf, vec_slot: 0, col_idx: 0, is_writable: false, noalias: true },
+            SoaColArg {
+              kind: FusedBufKind::VecBuf,
+              vec_slot: 0,
+              col_idx: 0,
+              is_writable: true,
+              noalias: true,
+            },
+            SoaColArg {
+              kind: FusedBufKind::VecBuf,
+              vec_slot: 0,
+              col_idx: 0,
+              is_writable: false,
+              noalias: true,
+            },
           ],
           ranges: vec![],
           func: FuncId(2),
@@ -9658,8 +9834,7 @@ int main(void) {
       "expected align 16 on VecBuf kernel params:\n{raw_ll}"
     );
     assert!(raw_ll.contains("call void @llvm.assume(i1"));
-    let opt = crate::optimize_llvm_ir(&raw_ll, crate::OptLevel::O3)
-      .expect("optimized IR with SoA attrs must be valid");
+    let opt = crate::optimize_llvm_ir(&raw_ll, crate::OptLevel::O3).expect("optimized IR with SoA attrs must be valid");
     let fn_body = opt
       .split("define i64 @__gob_fn_0_test_fn(")
       .nth(1)

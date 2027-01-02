@@ -4484,15 +4484,15 @@ pub fn forward_copy_vec_reads(module: &mut IrModule) {
 pub fn hoist_soa_simd_out_of_loops(module: &mut IrModule) -> bool {
   let mut any_changed = false;
   for func in &mut module.functions {
-    let has_simd_soa = func.blocks.iter().any(|bb| {
-      bb.insts
-        .iter()
-        .any(|i| matches!(i, IrInst::SoaColLoadSimd { .. } | IrInst::SoaColStoreSimd { .. }))
-    });
+    let has_simd_soa = func
+      .blocks
+      .iter()
+      .any(|bb| bb.insts.iter().any(|i| matches!(i, IrInst::SoaColLoadSimd { .. } | IrInst::SoaColStoreSimd { .. })));
     if !has_simd_soa {
       continue;
     }
 
+    let mut next_alias_domain = 0u32;
     let n_blocks = func.blocks.len();
     if n_blocks == 0 {
       continue;
@@ -4772,7 +4772,10 @@ pub fn hoist_soa_simd_out_of_loops(module: &mut IrModule) -> bool {
 
         // Emit hoisted ops in preheader.
         let pre_bb = &mut func.blocks[pre_idx];
-        pre_bb.insts.push(IrInst::SoaEnsureUnique { dst: uniq_pre, vec: entry_v });
+        pre_bb.insts.push(IrInst::SoaEnsureUnique {
+          dst: uniq_pre,
+          vec: entry_v,
+        });
         pre_bb.inst_locs.push(hoist_loc);
         if let Some(lp) = len_pre {
           pre_bb.insts.push(IrInst::SoaLen { dst: lp, vec: uniq_pre });
@@ -4780,10 +4783,17 @@ pub fn hoist_soa_simd_out_of_loops(module: &mut IrModule) -> bool {
         }
         for col in col_order {
           let cp = col_map[&col];
-          pre_bb.insts.push(IrInst::SoaColPtr { dst: cp, vec: uniq_pre, col });
+          pre_bb.insts.push(IrInst::SoaColPtr {
+            dst: cp,
+            vec: uniq_pre,
+            col,
+          });
           pre_bb.inst_locs.push(hoist_loc);
         }
-        pre_bb.insts.push(IrInst::Copy { dst: entry_v, src: uniq_pre });
+        pre_bb.insts.push(IrInst::Copy {
+          dst: entry_v,
+          src: uniq_pre,
+        });
         pre_bb.inst_locs.push(hoist_loc);
 
         // Replace loop-internal SoaEnsureUnique / SoaLen / SoaColPtr for `family`, and drop
@@ -4830,13 +4840,25 @@ pub fn hoist_soa_simd_out_of_loops(module: &mut IrModule) -> bool {
         }
         // Directly rewrite uses of hoisted `col_ptr` and `len_pre` inside `loop_set` so `rc.rs`'s
         // `raw_ptr_owners` points straight to `uniq_pre` and bounds-check hoisting sees `len_pre`.
-        if !repl_map.is_empty() {
+        let dom_id = next_alias_domain;
+        next_alias_domain += 1;
+        let hoisted_col_alias: HashMap<LocalId, (u32, u32)> =
+          col_map.iter().map(|(&col, &cp)| (cp, (dom_id, col))).collect();
+        if !repl_map.is_empty() || !hoisted_col_alias.is_empty() {
           for &bi in &loop_set {
             for inst in &mut func.blocks[bi].insts {
               match inst {
-                IrInst::SoaColLoadSimd { col_ptr, .. } | IrInst::SoaColStoreSimd { col_ptr, .. } => {
+                IrInst::SoaColLoadSimd {
+                  col_ptr, alias_scope, ..
+                }
+                | IrInst::SoaColStoreSimd {
+                  col_ptr, alias_scope, ..
+                } => {
                   if let Some(&hoisted) = repl_map.get(col_ptr) {
                     *col_ptr = hoisted;
+                  }
+                  if let Some(&tag) = hoisted_col_alias.get(col_ptr) {
+                    *alias_scope = Some(tag);
                   }
                 }
                 IrInst::BinOp { lhs, rhs, .. } => {
@@ -4853,7 +4875,17 @@ pub fn hoist_soa_simd_out_of_loops(module: &mut IrModule) -> bool {
           }
         }
         if let Some(lp) = len_pre {
-          let _ = hoist_counted_simd_bounds_checks(func, h, pre_idx, &loop_set, lp, &preds, &id_to_idx, &dom);
+          let _ = hoist_counted_simd_bounds_checks(
+            func,
+            h,
+            pre_idx,
+            &loop_set,
+            lp,
+            &hoisted_col_alias,
+            &preds,
+            &id_to_idx,
+            &dom,
+          );
         }
         let _ = pure_family_defs;
         any_changed = true;
@@ -4920,13 +4952,31 @@ pub fn hoist_soa_simd_out_of_loops(module: &mut IrModule) -> bool {
             }
           }
         }
-        if !repl_map.is_empty() {
+        let mut base_domains: HashMap<LocalId, u32> = HashMap::new();
+        let mut hoisted_col_alias: HashMap<LocalId, (u32, u32)> = HashMap::new();
+        for (&(vec, col), &cp) in &col_map {
+          let dom_id = *base_domains.entry(vec).or_insert_with(|| {
+            let d = next_alias_domain;
+            next_alias_domain += 1;
+            d
+          });
+          hoisted_col_alias.insert(cp, (dom_id, col));
+        }
+        if !repl_map.is_empty() || !hoisted_col_alias.is_empty() {
           for &bi in &loop_set {
             for inst in &mut func.blocks[bi].insts {
               match inst {
-                IrInst::SoaColLoadSimd { col_ptr, .. } | IrInst::SoaColStoreSimd { col_ptr, .. } => {
+                IrInst::SoaColLoadSimd {
+                  col_ptr, alias_scope, ..
+                }
+                | IrInst::SoaColStoreSimd {
+                  col_ptr, alias_scope, ..
+                } => {
                   if let Some(&hoisted) = repl_map.get(col_ptr) {
                     *col_ptr = hoisted;
+                  }
+                  if let Some(&tag) = hoisted_col_alias.get(col_ptr) {
+                    *alias_scope = Some(tag);
                   }
                 }
                 IrInst::BinOp { lhs, rhs, .. } => {
@@ -4944,7 +4994,17 @@ pub fn hoist_soa_simd_out_of_loops(module: &mut IrModule) -> bool {
         }
         if len_map.len() == 1 {
           let lp = *len_map.values().next().unwrap();
-          let _ = hoist_counted_simd_bounds_checks(func, h, pre_idx, &loop_set, lp, &preds, &id_to_idx, &dom);
+          let _ = hoist_counted_simd_bounds_checks(
+            func,
+            h,
+            pre_idx,
+            &loop_set,
+            lp,
+            &hoisted_col_alias,
+            &preds,
+            &id_to_idx,
+            &dom,
+          );
         }
         any_changed = true;
       }
@@ -4965,17 +5025,13 @@ fn hoist_counted_simd_bounds_checks(
   pre_idx: usize,
   loop_set: &HashSet<usize>,
   len_pre: LocalId,
+  hoisted_col_alias: &HashMap<LocalId, (u32, u32)>,
   preds: &[Vec<usize>],
   id_to_idx: &HashMap<BlockId, usize>,
   dom: &[HashSet<usize>],
 ) -> bool {
   // 1. Match header condition `ci < chunks` (unsigned `Usize` `Ult`).
-  let Terminator::Branch {
-    cond,
-    then_bb,
-    else_bb,
-  } = func.blocks[h].term
-  else {
+  let Terminator::Branch { cond, then_bb, else_bb } = func.blocks[h].term else {
     return false;
   };
   let (Some(&then_idx), Some(&else_idx)) = (id_to_idx.get(&then_bb), id_to_idx.get(&else_bb)) else {
@@ -5413,6 +5469,34 @@ fn hoist_counted_simd_bounds_checks(
     };
     func.blocks[bb_a].term = Terminator::Jump { target: ok_id };
   }
+
+  // 5. Promote proven byte alignment on hoisted `SoaColLoadSimd` / `SoaColStoreSimd`:
+  //    `SoaVec` columns are 32 B aligned via `gob_alloc_aligned32`, so `idx = ci * width`
+  //    (or `ci << log2(width)`) guarantees 32 B alignment for `f32x8` and 16 B for `f32x4`/`f64x2`.
+  for &bi in loop_set {
+    for inst in &mut func.blocks[bi].insts {
+      match inst {
+        IrInst::SoaColLoadSimd {
+          col_ptr, idx, ty, align, ..
+        }
+        | IrInst::SoaColStoreSimd {
+          col_ptr, idx, ty, align, ..
+        } => {
+          if !hoisted_col_alias.contains_key(col_ptr) {
+            continue;
+          }
+          let proven_w = resolve_idx_width(*idx);
+          match (*ty, proven_w) {
+            (IrType::F32x8, Some(8)) => *align = (*align).max(32),
+            (IrType::F32x4, Some(4)) => *align = (*align).max(16),
+            (IrType::F64x2, Some(2)) => *align = (*align).max(16),
+            _ => {}
+          }
+        }
+        _ => {}
+      }
+    }
+  }
   true
 }
 
@@ -5463,6 +5547,8 @@ mod soa_simd_hoist_tests {
         col_ptr: LocalId(5),
         idx: LocalId(2),
         ty: IrType::F32x4,
+        align: 4,
+        alias_scope: None,
       },
       IrInst::SoaColPtr {
         dst: LocalId(6),
@@ -5474,6 +5560,8 @@ mod soa_simd_hoist_tests {
         col_ptr: LocalId(6),
         idx: LocalId(2),
         ty: IrType::F32x4,
+        align: 4,
+        alias_scope: None,
       },
       IrInst::SoaEnsureUnique {
         dst: LocalId(9),
@@ -5493,6 +5581,8 @@ mod soa_simd_hoist_tests {
         idx: LocalId(2),
         val: LocalId(7),
         ty: IrType::F32x4,
+        align: 4,
+        alias_scope: None,
       },
       IrInst::Copy {
         dst: LocalId(1),
@@ -5521,10 +5611,7 @@ mod soa_simd_hoist_tests {
             dst: LocalId(1),
             src: LocalId(0),
           },
-          IrInst::ConstUsize {
-            dst: LocalId(2),
-            val: 0,
-          },
+          IrInst::ConstUsize { dst: LocalId(2), val: 0 },
           IrInst::ConstUsize {
             dst: LocalId(3),
             val: 10,
@@ -5558,9 +5645,7 @@ mod soa_simd_hoist_tests {
         id: BlockId(3),
         inst_locs: vec![],
         insts: vec![],
-        term: Terminator::Return {
-          value: Some(LocalId(1)),
-        },
+        term: Terminator::Return { value: Some(LocalId(1)) },
       },
     ];
     let _ = StructId(0);
@@ -5642,9 +5727,15 @@ mod soa_simd_hoist_tests {
         id: BlockId(0),
         inst_locs: vec![Some(SourceLocId(0)); 3],
         insts: vec![
-          IrInst::Copy { dst: LocalId(1), src: LocalId(0) },
+          IrInst::Copy {
+            dst: LocalId(1),
+            src: LocalId(0),
+          },
           IrInst::ConstUsize { dst: LocalId(2), val: 0 },
-          IrInst::ConstUsize { dst: LocalId(3), val: 10 },
+          IrInst::ConstUsize {
+            dst: LocalId(3),
+            val: 10,
+          },
         ],
         term: Terminator::Jump { target: BlockId(1) },
       },
@@ -5668,7 +5759,10 @@ mod soa_simd_hoist_tests {
         id: BlockId(2),
         inst_locs: vec![Some(SourceLocId(0)); 4],
         insts: vec![
-          IrInst::ConstUsize { dst: LocalId(5), val: mul_factor },
+          IrInst::ConstUsize {
+            dst: LocalId(5),
+            val: mul_factor,
+          },
           IrInst::BinOp {
             dst: LocalId(6),
             op: idx_op,
@@ -5676,7 +5770,10 @@ mod soa_simd_hoist_tests {
             lhs: LocalId(2),
             rhs: LocalId(5),
           },
-          IrInst::SoaLen { dst: LocalId(7), vec: LocalId(1) },
+          IrInst::SoaLen {
+            dst: LocalId(7),
+            vec: LocalId(1),
+          },
           IrInst::BinOp {
             dst: LocalId(8),
             op: IrBinOp::Ule,
@@ -5702,7 +5799,10 @@ mod soa_simd_hoist_tests {
             lhs: LocalId(7),
             rhs: LocalId(6),
           },
-          IrInst::ConstUsize { dst: LocalId(10), val: 4 },
+          IrInst::ConstUsize {
+            dst: LocalId(10),
+            val: 4,
+          },
           IrInst::BinOp {
             dst: LocalId(11),
             op: IrBinOp::Uge,
@@ -5721,22 +5821,39 @@ mod soa_simd_hoist_tests {
         id: BlockId(4),
         inst_locs: vec![Some(SourceLocId(0)); 8],
         insts: vec![
-          IrInst::SoaColPtr { dst: LocalId(12), vec: LocalId(1), col: 0 },
+          IrInst::SoaColPtr {
+            dst: LocalId(12),
+            vec: LocalId(1),
+            col: 0,
+          },
           IrInst::SoaColLoadSimd {
             dst: LocalId(13),
             col_ptr: LocalId(12),
             idx: LocalId(6),
             ty: IrType::F32x4,
+            align: 4,
+            alias_scope: None,
           },
-          IrInst::SoaEnsureUnique { dst: LocalId(14), vec: LocalId(1) },
+          IrInst::SoaEnsureUnique {
+            dst: LocalId(14),
+            vec: LocalId(1),
+          },
           IrInst::SoaColStoreSimd {
             col_ptr: LocalId(12),
             idx: LocalId(6),
             val: LocalId(13),
             ty: IrType::F32x4,
+            align: 4,
+            alias_scope: None,
           },
-          IrInst::Copy { dst: LocalId(1), src: LocalId(14) },
-          IrInst::ConstUsize { dst: LocalId(15), val: 1 },
+          IrInst::Copy {
+            dst: LocalId(1),
+            src: LocalId(14),
+          },
+          IrInst::ConstUsize {
+            dst: LocalId(15),
+            val: 1,
+          },
           IrInst::BinOp {
             dst: LocalId(16),
             op: IrBinOp::Add,
@@ -5744,7 +5861,10 @@ mod soa_simd_hoist_tests {
             lhs: LocalId(2),
             rhs: LocalId(15),
           },
-          IrInst::Copy { dst: LocalId(2), src: LocalId(16) },
+          IrInst::Copy {
+            dst: LocalId(2),
+            src: LocalId(16),
+          },
         ],
         term: Terminator::Jump { target: BlockId(1) },
       },
@@ -5763,9 +5883,7 @@ mod soa_simd_hoist_tests {
         id: BlockId(6),
         inst_locs: vec![],
         insts: vec![],
-        term: Terminator::Return {
-          value: Some(LocalId(1)),
-        },
+        term: Terminator::Return { value: Some(LocalId(1)) },
       },
     ];
     IrModule {
@@ -5803,6 +5921,44 @@ mod soa_simd_hoist_tests {
     assert!(matches!(f.blocks[0].term, Terminator::Branch { .. }));
     // Per-iteration check block `bb2` now jumps unconditionally to `bb4`.
     assert!(matches!(f.blocks[2].term, Terminator::Jump { target: BlockId(4) }));
+    // Proven `idx = ci * 4` on `f32x4` promotes alignment to `16`.
+    for inst in &f.blocks[4].insts {
+      match *inst {
+        IrInst::SoaColLoadSimd { align, alias_scope, .. } | IrInst::SoaColStoreSimd { align, alias_scope, .. } => {
+          assert_eq!(align, 16);
+          assert!(alias_scope.is_some());
+        }
+        _ => {}
+      }
+    }
+  }
+
+  #[test]
+  fn hoists_bounds_check_for_counted_mul2_f64x2_loop() {
+    let mut m = make_counted_bounds_module(2, false);
+    let f0 = &mut m.functions[0];
+    f0.locals[13] = IrType::F64x2;
+    for bb in &mut f0.blocks {
+      for inst in &mut bb.insts {
+        match inst {
+          IrInst::ConstUsize { dst: LocalId(10), val } => *val = 2,
+          IrInst::SoaColLoadSimd { ty, align, .. } | IrInst::SoaColStoreSimd { ty, align, .. } => {
+            *ty = IrType::F64x2;
+            *align = 8;
+          }
+          _ => {}
+        }
+      }
+    }
+    assert!(hoist_soa_simd_out_of_loops(&mut m));
+    for inst in &m.functions[0].blocks[4].insts {
+      match *inst {
+        IrInst::SoaColLoadSimd { align, .. } | IrInst::SoaColStoreSimd { align, .. } => {
+          assert_eq!(align, 16);
+        }
+        _ => {}
+      }
+    }
   }
 
   #[test]
@@ -5824,21 +5980,24 @@ mod soa_simd_hoist_tests {
     // Preheader now emits `ConstUsize(3)` and `Lshr(len_pre, 3)` for `width = 8`.
     let lshr_rhs = f.blocks[0].insts.iter().find_map(|i| match *i {
       IrInst::BinOp {
-        op: IrBinOp::Lshr,
-        rhs,
-        ..
+        op: IrBinOp::Lshr, rhs, ..
       } => Some(rhs),
       _ => None,
     });
     let rhs = lshr_rhs.expect("expected hoisted Lshr");
-    assert!(
-      f.blocks[0]
-        .insts
-        .iter()
-        .any(|i| matches!(*i, IrInst::ConstUsize { dst, val: 3 } if dst == rhs))
-    );
+    assert!(f.blocks[0].insts.iter().any(|i| matches!(*i, IrInst::ConstUsize { dst, val: 3 } if dst == rhs)));
     assert!(matches!(f.blocks[0].term, Terminator::Branch { .. }));
     assert!(matches!(f.blocks[2].term, Terminator::Jump { target: BlockId(4) }));
+    // Proven `idx = ci * 8` on `f32x8` promotes alignment to `32` with alias scope set.
+    for inst in &f.blocks[4].insts {
+      match *inst {
+        IrInst::SoaColLoadSimd { align, alias_scope, .. } | IrInst::SoaColStoreSimd { align, alias_scope, .. } => {
+          assert_eq!(align, 32);
+          assert!(alias_scope.is_some());
+        }
+        _ => {}
+      }
+    }
   }
 
   #[test]
@@ -5857,6 +6016,15 @@ mod soa_simd_hoist_tests {
         ..
       }
     ));
+    // Non-multiple index must keep default scalar alignment (`4`).
+    for inst in &f.blocks[4].insts {
+      match *inst {
+        IrInst::SoaColLoadSimd { align, .. } | IrInst::SoaColStoreSimd { align, .. } => {
+          assert_eq!(align, 4);
+        }
+        _ => {}
+      }
+    }
   }
 
   #[test]
@@ -5868,7 +6036,13 @@ mod soa_simd_hoist_tests {
     }]);
     assert!(!hoist_soa_simd_out_of_loops(&mut m));
     let f = &m.functions[0];
-    assert_eq!(f.blocks[0].insts.iter().filter(|i| matches!(i, IrInst::SoaEnsureUnique { .. })).count(), 0);
-    assert_eq!(f.blocks[2].insts.iter().filter(|i| matches!(i, IrInst::SoaEnsureUnique { .. })).count(), 1);
+    assert_eq!(
+      f.blocks[0].insts.iter().filter(|i| matches!(i, IrInst::SoaEnsureUnique { .. })).count(),
+      0
+    );
+    assert_eq!(
+      f.blocks[2].insts.iter().filter(|i| matches!(i, IrInst::SoaEnsureUnique { .. })).count(),
+      1
+    );
   }
 }

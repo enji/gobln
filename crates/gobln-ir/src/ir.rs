@@ -1321,19 +1321,27 @@ pub enum IrInst {
     vec: LocalId,
     col: u32,
   },
-  /// Unaligned 128-bit SIMD load from a scalar `f32`/`f64` `SoaVec` column buffer (bounds-checked before call).
+  /// SIMD load from a scalar `f32`/`f64` `SoaVec` column buffer (bounds-checked before call).
   SoaColLoadSimd {
     dst: LocalId,
     col_ptr: LocalId,
     idx: LocalId,
     ty: IrType,
+    /// Proven byte alignment (`4`/`8` default; `16`/`32` when hoisted pass proves `idx = ci * width`).
+    align: u32,
+    /// Optional `(domain_id, col)` scoped alias tag for distinct columns from the same hoisted `SoaVecPtr`.
+    alias_scope: Option<(u32, u32)>,
   },
-  /// Unaligned 128-bit SIMD store into a unique scalar `f32`/`f64` `SoaVec` column buffer (bounds-checked + CoW before call).
+  /// SIMD store into a unique scalar `f32`/`f64` `SoaVec` column buffer (bounds-checked + CoW before call).
   SoaColStoreSimd {
     col_ptr: LocalId,
     idx: LocalId,
     val: LocalId,
     ty: IrType,
+    /// Proven byte alignment (`4`/`8` default; `16`/`32` when hoisted pass proves `idx = ci * width`).
+    align: u32,
+    /// Optional `(domain_id, col)` scoped alias tag for distinct columns from the same hoisted `SoaVecPtr`.
+    alias_scope: Option<(u32, u32)>,
   },
   /// FBIP vectorized column update: `s.<dst_col>[i] = f(s.<dst_col>[i], s.<src_col>[i], captures...)`
   /// over `0..s.len()`, dispatched to the outlined `func` loop (hoisted length guard, unchecked body).

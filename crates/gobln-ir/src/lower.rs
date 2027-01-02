@@ -8607,12 +8607,7 @@ impl<'m> FnBuilder<'m> {
           _ => unreachable!("unexpected SIMD type in SimdLane: {vec_ty:?}"),
         };
         let dst = self.new_local(lane_ty);
-        self.emit(IrInst::SimdExtract {
-          dst,
-          vec,
-          lane,
-          vec_ty,
-        });
+        self.emit(IrInst::SimdExtract { dst, vec, lane, vec_ty });
         Some(dst)
       }
       IntrinsicOp::SimdFma => {
@@ -8646,13 +8641,7 @@ impl<'m> FnBuilder<'m> {
         } else {
           crate::ir::SimdBinOpKind::Max
         };
-        self.emit(IrInst::SimdBinOp {
-          dst,
-          op,
-          lhs,
-          rhs,
-          ty,
-        });
+        self.emit(IrInst::SimdBinOp { dst, op, lhs, rhs, ty });
         Some(dst)
       }
       IntrinsicOp::SimdSum | IntrinsicOp::SimdSumReassoc => {
@@ -9478,11 +9467,14 @@ impl<'m> FnBuilder<'m> {
         let col_ptr = self.new_local(IrType::SoaColPtr);
         self.emit(IrInst::SoaColPtr { dst: col_ptr, vec, col });
         let dst = self.new_local(ty);
+        let default_align = if ty == IrType::F64x2 { 8 } else { 4 };
         self.emit(IrInst::SoaColLoadSimd {
           dst,
           col_ptr,
           idx,
           ty,
+          align: default_align,
+          alias_scope: None,
         });
         Some(dst)
       }
@@ -9553,11 +9545,14 @@ impl<'m> FnBuilder<'m> {
           vec: uniq,
           col,
         });
+        let default_align = if ty == IrType::F64x2 { 8 } else { 4 };
         self.emit(IrInst::SoaColStoreSimd {
           col_ptr,
           idx,
           val,
           ty,
+          align: default_align,
+          alias_scope: None,
         });
         Some(uniq)
       }
