@@ -1703,14 +1703,19 @@ impl<'a> WasmEmitter<'a> {
       });
     };
     let mut register_indirect_sig = |arg_tys: &[IrType], ret_ty: IrType| {
-      let mut params = Vec::with_capacity(1 + arg_tys.len());
+      let mut params = Vec::with_capacity(2 + arg_tys.len());
       params.push(ValType::I32);
       for &aty in arg_tys {
         if let Some(vt) = ir_to_wasm_ty(aty) {
           params.push(vt);
         }
       }
-      let ret = ir_to_wasm_ty(ret_ty);
+      let ret = if is_wide_simd_ty(ret_ty) {
+        params.push(ValType::I32);
+        None
+      } else {
+        ir_to_wasm_ty(ret_ty)
+      };
       let key = (params, ret);
       indirect_sig_idx.entry(key.clone()).or_insert_with(|| {
         let idx = indirect_sigs.len() as u32;
@@ -2399,8 +2404,11 @@ impl<'a> WasmEmitter<'a> {
     let mut types = TypeSection::new();
     emit_runtime_types(&mut types);
     for f in &self.ir.functions {
-      let params: Vec<ValType> = f.params.iter().filter_map(|(_, ty, _)| ir_to_wasm_ty(*ty)).collect();
-      let results: Vec<ValType> = if let Some(tys) = f.ret_multi_types(&self.ir.structs) {
+      let mut params: Vec<ValType> = f.params.iter().filter_map(|(_, ty, _)| ir_to_wasm_ty(*ty)).collect();
+      let results: Vec<ValType> = if is_wide_simd_ty(f.ret_type) {
+        params.push(ValType::I32);
+        Vec::new()
+      } else if let Some(tys) = f.ret_multi_types(&self.ir.structs) {
         tys.into_iter().filter_map(ir_to_wasm_ty).collect()
       } else {
         ir_to_wasm_ty(f.ret_type).into_iter().collect()
@@ -2598,14 +2606,19 @@ impl<'a> WasmEmitter<'a> {
       .iter()
       .map(|&fid| {
         let target = &self.ir.functions[fid.0 as usize];
-        let mut params = Vec::with_capacity(1 + target.params.len());
+        let mut params = Vec::with_capacity(2 + target.params.len());
         params.push(ValType::I32);
         for &(_, ty, _) in &target.params {
           if let Some(vt) = ir_to_wasm_ty(ty) {
             params.push(vt);
           }
         }
-        let res: Vec<ValType> = ir_to_wasm_ty(target.ret_type).into_iter().collect();
+        let res: Vec<ValType> = if is_wide_simd_ty(target.ret_type) {
+          params.push(ValType::I32);
+          Vec::new()
+        } else {
+          ir_to_wasm_ty(target.ret_type).into_iter().collect()
+        };
         types.ty().function(params, res);
         let idx = next_ty_idx;
         next_ty_idx += 1;
@@ -3282,6 +3295,9 @@ impl<'a> WasmEmitter<'a> {
       f.instruction(&Instruction::LocalGet(param_slot));
       param_slot += 1;
     }
+    if is_wide_simd_ty(target.ret_type) {
+      f.instruction(&Instruction::LocalGet(param_slot));
+    }
     f.instruction(&Instruction::Call(self.user_fn(fid)));
     f.instruction(&Instruction::End);
     f
@@ -3716,15 +3732,49 @@ impl<'a> WasmEmitter<'a> {
         next_wasm_local += 1;
       }
     }
+    // Hidden trailing `sret: i32` parameter for functions returning `F32x8` or `Boolx8`.
+    let sret_local = if is_wide_simd_ty(ir_fn.ret_type) {
+      let wl = next_wasm_local;
+      next_wasm_local += 1;
+      Some(wl)
+    } else {
+      None
+    };
 
     let mut extra_locals: Vec<(u32, ValType)> = Vec::new();
+    let mut wide_simd_alloc_locals: Vec<u32> = Vec::new();
+    let mut wide_simd_param_copies: Vec<u32> = Vec::new();
+    let param_defs: std::collections::HashSet<LocalId> = ir_fn
+      .blocks
+      .iter()
+      .flat_map(|bb| bb.insts.iter())
+      .flat_map(gobln_ir::effects::inst_defs)
+      .collect();
+    for &(local_id, ty, _) in &ir_fn.params {
+      if is_wide_simd_ty(ty)
+        && param_defs.contains(&local_id)
+        && let Some(wl) = local_map[local_id.0 as usize]
+      {
+        wide_simd_param_copies.push(wl);
+      }
+    }
     for (idx, &ty) in ir_fn.locals.iter().enumerate().skip(ir_fn.params.len()) {
       if let Some(wty) = ir_to_wasm_ty(ty) {
         local_map[idx] = Some(next_wasm_local);
         extra_locals.push((1, wty));
+        if is_wide_simd_ty(ty) {
+          wide_simd_alloc_locals.push(next_wasm_local);
+        }
         next_wasm_local += 1;
       }
     }
+    let has_discarded_wide_simd_call = ir_fn.blocks.iter().any(|bb| {
+      bb.insts.iter().any(|inst| match inst {
+        IrInst::Call { dst: None, func, .. } => is_wide_simd_ty(self.ir.functions[func.0 as usize].ret_type),
+        IrInst::CallIndirect { dst: None, ret_ty, .. } => is_wide_simd_ty(*ret_ty),
+        _ => false,
+      })
+    });
 
     // Reserve scratch locals for compound collection & Option/Tuple instructions.
     let scratch = ScratchLocals {
@@ -3907,8 +3957,11 @@ impl<'a> WasmEmitter<'a> {
       }
     }
     // Save/restore shadow stack pointer only when this function can actually call `RT_STACK_ALLOC`.
-    let restore_sp_local =
-      if can_reclaim_shadow_stack(ir_fn.ret_type) && fn_uses_shadow_stack(ir_fn, !hoisted_arr_defs.is_empty()) {
+    let needs_wide_simd_stack =
+      !wide_simd_alloc_locals.is_empty() || !wide_simd_param_copies.is_empty() || has_discarded_wide_simd_call;
+    let restore_sp_local = if can_reclaim_shadow_stack(ir_fn.ret_type)
+      && fn_uses_shadow_stack(ir_fn, !hoisted_arr_defs.is_empty() || needs_wide_simd_stack)
+    {
         let idx = next_wasm_local;
         extra_locals.push((1, ValType::I32));
         next_wasm_local += 1;
@@ -3938,6 +3991,19 @@ impl<'a> WasmEmitter<'a> {
       f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
       f.instruction(&Instruction::LocalSet(slot_wl));
     }
+    for &wl in &wide_simd_param_copies {
+      f.instruction(&Instruction::LocalGet(wl));
+      f.instruction(&Instruction::LocalSet(scratch.s0));
+      f.instruction(&Instruction::I32Const(32));
+      f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+      f.instruction(&Instruction::LocalSet(wl));
+      emit_copy_wide_simd(&mut f, wl, 0, scratch.s0, 0);
+    }
+    for &wl in &wide_simd_alloc_locals {
+      f.instruction(&Instruction::I32Const(32));
+      f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+      f.instruction(&Instruction::LocalSet(wl));
+    }
 
     if !multi_block {
       if let Some(bb) = ir_fn.blocks.first() {
@@ -3959,11 +4025,17 @@ impl<'a> WasmEmitter<'a> {
         }
         match &bb.term {
           Terminator::Return { value } => {
+            if let (Some(sret), Some(v)) = (sret_local, value)
+              && let Some(wl) = local_map[v.0 as usize]
+            {
+              emit_copy_wide_simd(&mut f, sret, 0, wl, 0);
+            }
             if let Some(sp_l) = restore_sp_local {
               f.instruction(&Instruction::LocalGet(sp_l));
               f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
             }
-            if let Some(v) = value
+            if sret_local.is_none()
+              && let Some(v) = value
               && let Some(wl) = local_map[v.0 as usize]
             {
               f.instruction(&Instruction::LocalGet(wl));
@@ -4123,11 +4195,17 @@ impl<'a> WasmEmitter<'a> {
             }
           }
           Terminator::Return { value } => {
+            if let (Some(sret), Some(v)) = (sret_local, value)
+              && let Some(wl) = local_map[v.0 as usize]
+            {
+              emit_copy_wide_simd(&mut f, sret, 0, wl, 0);
+            }
             if let Some(sp_l) = restore_sp_local {
               f.instruction(&Instruction::LocalGet(sp_l));
               f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
             }
-            if let Some(v) = value
+            if sret_local.is_none()
+              && let Some(v) = value
               && let Some(wl) = local_map[v.0 as usize]
             {
               f.instruction(&Instruction::LocalGet(wl));
@@ -4171,6 +4249,7 @@ impl<'a> WasmEmitter<'a> {
       &local_map,
       &scratch,
       restore_sp_local,
+      sret_local,
       bb_local.expect("flat fallback function has $bb local"),
       &stack_arr_slots,
       &mut vec_cache,
@@ -4185,6 +4264,7 @@ impl<'a> WasmEmitter<'a> {
     local_map: &[Option<u32>],
     scratch: &ScratchLocals,
     restore_sp_local: Option<u32>,
+    sret_local: Option<u32>,
     bb_var: u32,
     stack_arr_slots: &HashMap<LocalId, u32>,
     vec_cache: &mut VecPtrCache,
@@ -4272,11 +4352,17 @@ impl<'a> WasmEmitter<'a> {
           f.instruction(&Instruction::Br(depth_to_loop));
         }
         Terminator::Return { value } => {
+          if let (Some(sret), Some(v)) = (sret_local, value)
+            && let Some(wl) = local_map[v.0 as usize]
+          {
+            emit_copy_wide_simd(&mut f, sret, 0, wl, 0);
+          }
           if let Some(sp_l) = restore_sp_local {
             f.instruction(&Instruction::LocalGet(sp_l));
             f.instruction(&Instruction::GlobalSet(GLOBAL_STACK_PTR));
           }
-          if let Some(v) = value
+          if sret_local.is_none()
+            && let Some(v) = value
             && let Some(wl) = local_map[v.0 as usize]
           {
             f.instruction(&Instruction::LocalGet(wl));
@@ -4514,8 +4600,14 @@ impl<'a> WasmEmitter<'a> {
       }
       IrInst::Copy { dst, src } => {
         if let (Some(d), Some(s)) = (get(*dst), get(*src)) {
-          f.instruction(&Instruction::LocalGet(s));
-          f.instruction(&Instruction::LocalSet(d));
+          if is_wide_simd_ty(ir_fn.locals[dst.0 as usize]) {
+            if d != s {
+              emit_copy_wide_simd(f, d, 0, s, 0);
+            }
+          } else {
+            f.instruction(&Instruction::LocalGet(s));
+            f.instruction(&Instruction::LocalSet(d));
+          }
         }
         let src_vr = vec_cache.vec_root.get(src).copied();
         let src_ir = vec_cache.idx_root.get(src).copied();
@@ -8260,12 +8352,12 @@ impl<'a> WasmEmitter<'a> {
         ret_ty,
       } => {
         let cal = get(*callee).expect("indirect callee local");
-        // Unified ABI: `(env_ptr: i32, args...) -> ret` (no branch on env_ptr == 0).
+        // Unified ABI: `(env_ptr: i32, args..., [sret: i32]) -> ret` (no branch on env_ptr == 0).
         f.instruction(&Instruction::LocalGet(cal));
         f.instruction(&Instruction::I64Const(32));
         f.instruction(&Instruction::I64ShrU);
         f.instruction(&Instruction::I32WrapI64);
-        let mut params = Vec::with_capacity(1 + arg_tys.len());
+        let mut params = Vec::with_capacity(2 + arg_tys.len());
         params.push(ValType::I32);
         for (&arg, &aty) in args.iter().zip(arg_tys.iter()) {
           if let Some(vt) = ir_to_wasm_ty(aty) {
@@ -8275,7 +8367,21 @@ impl<'a> WasmEmitter<'a> {
             }
           }
         }
-        let ret = ir_to_wasm_ty(*ret_ty);
+        let is_sret = is_wide_simd_ty(*ret_ty);
+        let ret = if is_sret {
+          params.push(ValType::I32);
+          if let Some(d_id) = dst
+            && let Some(d) = get(*d_id)
+          {
+            f.instruction(&Instruction::LocalGet(d));
+          } else {
+            f.instruction(&Instruction::I32Const(32));
+            f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+          }
+          None
+        } else {
+          ir_to_wasm_ty(*ret_ty)
+        };
         let sig_offset = self.indirect_sig_idx[&(params, ret)];
         f.instruction(&Instruction::LocalGet(cal));
         f.instruction(&Instruction::I32WrapI64);
@@ -8283,12 +8389,14 @@ impl<'a> WasmEmitter<'a> {
           type_index: self.indirect_type_base + sig_offset,
           table_index: 0,
         });
-        if let Some(d_id) = dst
-          && let Some(d) = get(*d_id)
-        {
-          f.instruction(&Instruction::LocalSet(d));
-        } else if ret.is_some() {
-          f.instruction(&Instruction::Drop);
+        if !is_sret {
+          if let Some(d_id) = dst
+            && let Some(d) = get(*d_id)
+          {
+            f.instruction(&Instruction::LocalSet(d));
+          } else if ret.is_some() {
+            f.instruction(&Instruction::Drop);
+          }
         }
       }
       IrInst::Call { dst, func, args } => {
@@ -8297,8 +8405,20 @@ impl<'a> WasmEmitter<'a> {
             f.instruction(&Instruction::LocalGet(al));
           }
         }
+        let is_sret = is_wide_simd_ty(self.ir.functions[func.0 as usize].ret_type);
+        if is_sret {
+          if let Some(d_id) = dst
+            && let Some(d) = get(*d_id)
+          {
+            f.instruction(&Instruction::LocalGet(d));
+          } else {
+            f.instruction(&Instruction::I32Const(32));
+            f.instruction(&Instruction::Call(self.rt(RT_STACK_ALLOC)));
+          }
+        }
         f.instruction(&Instruction::Call(self.user_fn(*func)));
-        if let Some(d_id) = dst
+        if !is_sret
+          && let Some(d_id) = dst
           && let Some(d) = get(*d_id)
         {
           f.instruction(&Instruction::LocalSet(d));
@@ -9086,11 +9206,7 @@ impl<'a> WasmEmitter<'a> {
         // Push args: `(trip, buf_data_ptrs..., range_starts..., capture_args...)`.
         emit_wasm_load_trip_i64(f, scratch);
         for col in cols {
-          let vec_local = if col.vec_slot == 0 {
-            d
-          } else {
-            get(src_vecs[(col.vec_slot - 1) as usize]).expect("src_vec")
-          };
+          let vec_local = if col.vec_slot == 0 { d } else { get(src_vecs[(col.vec_slot - 1) as usize]).expect("src_vec") };
           f.instruction(&Instruction::LocalGet(vec_local));
           f.instruction(&Instruction::I32Load(ma(16, 2)));
         }
@@ -9275,10 +9391,6 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::LocalSet(d));
       }
       IrInst::SimdSplat { dst, val, ty } => {
-        if *ty == IrType::F32x8 {
-          f.instruction(&Instruction::Unreachable);
-          return;
-        }
         let Some(d) = get(*dst) else {
           return;
         };
@@ -9289,6 +9401,14 @@ impl<'a> WasmEmitter<'a> {
             f.instruction(&Instruction::F32x4Splat);
             f.instruction(&Instruction::LocalSet(d));
           }
+          IrType::F32x8 => {
+            for off in [0u32, 16u32] {
+              f.instruction(&Instruction::LocalGet(d));
+              f.instruction(&Instruction::LocalGet(v));
+              f.instruction(&Instruction::F32x4Splat);
+              f.instruction(&Instruction::V128Store(mem_arg(off, 3)));
+            }
+          }
           IrType::F64x2 => {
             f.instruction(&Instruction::LocalGet(v));
             f.instruction(&Instruction::F64x2Splat);
@@ -9298,10 +9418,6 @@ impl<'a> WasmEmitter<'a> {
         }
       }
       IrInst::SimdNew { dst, lanes, ty } => {
-        if *ty == IrType::F32x8 {
-          f.instruction(&Instruction::Unreachable);
-          return;
-        }
         let Some(d) = get(*dst) else {
           return;
         };
@@ -9314,6 +9430,17 @@ impl<'a> WasmEmitter<'a> {
             }
             f.instruction(&Instruction::LocalSet(d));
           }
+          IrType::F32x8 => {
+            for (half, off) in [(0usize, 0u32), (4usize, 16u32)] {
+              f.instruction(&Instruction::LocalGet(d));
+              f.instruction(&Instruction::V128Const(0));
+              for i in 0..4usize {
+                f.instruction(&Instruction::LocalGet(get(lanes[half + i]).expect("simd new lane")));
+                f.instruction(&Instruction::F32x4ReplaceLane(i as u8));
+              }
+              f.instruction(&Instruction::V128Store(mem_arg(off, 3)));
+            }
+          }
           IrType::F64x2 => {
             f.instruction(&Instruction::V128Const(0));
             for (i, &lid) in lanes.iter().enumerate() {
@@ -9325,16 +9452,7 @@ impl<'a> WasmEmitter<'a> {
           _ => unreachable!("unexpected SIMD type in SimdNew: {ty:?}"),
         }
       }
-      IrInst::SimdExtract {
-        dst,
-        vec,
-        lane,
-        vec_ty,
-      } => {
-        if *vec_ty == IrType::F32x8 {
-          f.instruction(&Instruction::Unreachable);
-          return;
-        }
+      IrInst::SimdExtract { dst, vec, lane, vec_ty } => {
         let Some(d) = get(*dst) else {
           return;
         };
@@ -9345,6 +9463,17 @@ impl<'a> WasmEmitter<'a> {
             f.instruction(&Instruction::F32x4ExtractLane(*lane as u8));
             f.instruction(&Instruction::LocalSet(d));
           }
+          IrType::F32x8 => {
+            let (off, sub_lane) = if *lane < 4 {
+              (0u32, *lane as u8)
+            } else {
+              (16u32, (*lane - 4) as u8)
+            };
+            f.instruction(&Instruction::LocalGet(v));
+            f.instruction(&Instruction::V128Load(mem_arg(off, 3)));
+            f.instruction(&Instruction::F32x4ExtractLane(sub_lane));
+            f.instruction(&Instruction::LocalSet(d));
+          }
           IrType::F64x2 => {
             f.instruction(&Instruction::LocalGet(v));
             f.instruction(&Instruction::F64x2ExtractLane(*lane as u8));
@@ -9353,22 +9482,32 @@ impl<'a> WasmEmitter<'a> {
           _ => unreachable!("unexpected SIMD type in SimdExtract: {vec_ty:?}"),
         }
       }
-      IrInst::SimdBinOp {
-        dst,
-        op,
-        lhs,
-        rhs,
-        ty,
-      } => {
-        if *ty == IrType::F32x8 {
-          f.instruction(&Instruction::Unreachable);
-          return;
-        }
+      IrInst::SimdBinOp { dst, op, lhs, rhs, ty } => {
         let Some(d) = get(*dst) else {
           return;
         };
         let l = get(*lhs).expect("simd binop lhs");
         let r = get(*rhs).expect("simd binop rhs");
+        if *ty == IrType::F32x8 {
+          let inst = match *op {
+            gobln_ir::SimdBinOpKind::Add => Instruction::F32x4Add,
+            gobln_ir::SimdBinOpKind::Sub => Instruction::F32x4Sub,
+            gobln_ir::SimdBinOpKind::Mul => Instruction::F32x4Mul,
+            gobln_ir::SimdBinOpKind::Div => Instruction::F32x4Div,
+            gobln_ir::SimdBinOpKind::Min => Instruction::F32x4Min,
+            gobln_ir::SimdBinOpKind::Max => Instruction::F32x4Max,
+          };
+          for off in [0u32, 16u32] {
+            f.instruction(&Instruction::LocalGet(d));
+            f.instruction(&Instruction::LocalGet(l));
+            f.instruction(&Instruction::V128Load(mem_arg(off, 3)));
+            f.instruction(&Instruction::LocalGet(r));
+            f.instruction(&Instruction::V128Load(mem_arg(off, 3)));
+            f.instruction(&inst);
+            f.instruction(&Instruction::V128Store(mem_arg(off, 3)));
+          }
+          return;
+        }
         f.instruction(&Instruction::LocalGet(l));
         f.instruction(&Instruction::LocalGet(r));
         let inst = match (*ty, *op) {
@@ -9390,14 +9529,32 @@ impl<'a> WasmEmitter<'a> {
         f.instruction(&Instruction::LocalSet(d));
       }
       IrInst::SimdUnOp { dst, op, val, ty } => {
-        if *ty == IrType::F32x8 {
-          f.instruction(&Instruction::Unreachable);
-          return;
-        }
         let Some(d) = get(*dst) else {
           return;
         };
         let v = get(*val).expect("simd unop val");
+        if *ty == IrType::F32x8 {
+          for off in [0u32, 16u32] {
+            f.instruction(&Instruction::LocalGet(d));
+            match *op {
+              gobln_ir::SimdUnOpKind::Sqrt => {
+                f.instruction(&Instruction::LocalGet(v));
+                f.instruction(&Instruction::V128Load(mem_arg(off, 3)));
+                f.instruction(&Instruction::F32x4Sqrt);
+              }
+              gobln_ir::SimdUnOpKind::RsqrtApprox => {
+                f.instruction(&Instruction::F32Const(1.0.into()));
+                f.instruction(&Instruction::F32x4Splat);
+                f.instruction(&Instruction::LocalGet(v));
+                f.instruction(&Instruction::V128Load(mem_arg(off, 3)));
+                f.instruction(&Instruction::F32x4Sqrt);
+                f.instruction(&Instruction::F32x4Div);
+              }
+            }
+            f.instruction(&Instruction::V128Store(mem_arg(off, 3)));
+          }
+          return;
+        }
         match (*ty, *op) {
           (IrType::F32x4, gobln_ir::SimdUnOpKind::Sqrt) => {
             f.instruction(&Instruction::LocalGet(v));
@@ -9436,10 +9593,6 @@ impl<'a> WasmEmitter<'a> {
         vec_ty,
         reassoc: _,
       } => {
-        if *vec_ty == IrType::F32x8 {
-          f.instruction(&Instruction::Unreachable);
-          return;
-        }
         let Some(d) = get(*dst) else {
           return;
         };
@@ -9456,6 +9609,24 @@ impl<'a> WasmEmitter<'a> {
             }
             f.instruction(&Instruction::LocalSet(d));
           }
+          IrType::F32x8 => {
+            f.instruction(&Instruction::LocalGet(v));
+            f.instruction(&Instruction::V128Load(mem_arg(0, 3)));
+            f.instruction(&Instruction::F32x4ExtractLane(0));
+            for i in 1..4u8 {
+              f.instruction(&Instruction::LocalGet(v));
+              f.instruction(&Instruction::V128Load(mem_arg(0, 3)));
+              f.instruction(&Instruction::F32x4ExtractLane(i));
+              f.instruction(&Instruction::F32Add);
+            }
+            for i in 0..4u8 {
+              f.instruction(&Instruction::LocalGet(v));
+              f.instruction(&Instruction::V128Load(mem_arg(16, 3)));
+              f.instruction(&Instruction::F32x4ExtractLane(i));
+              f.instruction(&Instruction::F32Add);
+            }
+            f.instruction(&Instruction::LocalSet(d));
+          }
           IrType::F64x2 => {
             f.instruction(&Instruction::LocalGet(v));
             f.instruction(&Instruction::F64x2ExtractLane(0));
@@ -9467,22 +9638,32 @@ impl<'a> WasmEmitter<'a> {
           _ => unreachable!("unexpected SIMD type in SimdSum: {vec_ty:?}"),
         }
       }
-      IrInst::SimdCmp {
-        dst,
-        op,
-        lhs,
-        rhs,
-        ty,
-      } => {
-        if *ty == IrType::F32x8 {
-          f.instruction(&Instruction::Unreachable);
-          return;
-        }
+      IrInst::SimdCmp { dst, op, lhs, rhs, ty } => {
         let Some(d) = get(*dst) else {
           return;
         };
         let l = get(*lhs).expect("simd cmp lhs");
         let r = get(*rhs).expect("simd cmp rhs");
+        if *ty == IrType::F32x8 {
+          let inst = match *op {
+            gobln_ir::SimdCmpOp::Eq => Instruction::F32x4Eq,
+            gobln_ir::SimdCmpOp::Ne => Instruction::F32x4Ne,
+            gobln_ir::SimdCmpOp::Lt => Instruction::F32x4Lt,
+            gobln_ir::SimdCmpOp::Le => Instruction::F32x4Le,
+            gobln_ir::SimdCmpOp::Gt => Instruction::F32x4Gt,
+            gobln_ir::SimdCmpOp::Ge => Instruction::F32x4Ge,
+          };
+          for off in [0u32, 16u32] {
+            f.instruction(&Instruction::LocalGet(d));
+            f.instruction(&Instruction::LocalGet(l));
+            f.instruction(&Instruction::V128Load(mem_arg(off, 3)));
+            f.instruction(&Instruction::LocalGet(r));
+            f.instruction(&Instruction::V128Load(mem_arg(off, 3)));
+            f.instruction(&inst);
+            f.instruction(&Instruction::V128Store(mem_arg(off, 3)));
+          }
+          return;
+        }
         f.instruction(&Instruction::LocalGet(l));
         f.instruction(&Instruction::LocalGet(r));
         let inst = match (*ty, *op) {
@@ -9510,16 +9691,27 @@ impl<'a> WasmEmitter<'a> {
         if_false,
         ty,
       } => {
-        if *ty == IrType::F32x8 {
-          f.instruction(&Instruction::Unreachable);
-          return;
-        }
         let Some(d) = get(*dst) else {
           return;
         };
         let tv = get(*if_true).expect("simd select if_true");
         let fv = get(*if_false).expect("simd select if_false");
         let m = get(*mask).expect("simd select mask");
+        if *ty == IrType::F32x8 {
+          // Wasm `v128.bitselect(v1, v2, c)` selects bits from `v1` where `c` is 1, `v2` where `c` is 0.
+          for off in [0u32, 16u32] {
+            f.instruction(&Instruction::LocalGet(d));
+            f.instruction(&Instruction::LocalGet(tv));
+            f.instruction(&Instruction::V128Load(mem_arg(off, 3)));
+            f.instruction(&Instruction::LocalGet(fv));
+            f.instruction(&Instruction::V128Load(mem_arg(off, 3)));
+            f.instruction(&Instruction::LocalGet(m));
+            f.instruction(&Instruction::V128Load(mem_arg(off, 3)));
+            f.instruction(&Instruction::V128Bitselect);
+            f.instruction(&Instruction::V128Store(mem_arg(off, 3)));
+          }
+          return;
+        }
         // Wasm `v128.bitselect(v1, v2, c)` selects bits from `v1` where `c` is 1, `v2` where `c` is 0.
         f.instruction(&Instruction::LocalGet(tv));
         f.instruction(&Instruction::LocalGet(fv));
@@ -11773,6 +11965,22 @@ fn emit_pack_to_i64_top(f: &mut Function, ty: IrType) {
   }
 }
 
+#[inline]
+fn is_wide_simd_ty(ty: IrType) -> bool {
+  matches!(ty, IrType::F32x8 | IrType::Boolx8)
+}
+
+/// Copies a 32-byte wide SIMD value `(lo: v128 @ +0, hi: v128 @ +16)` between two `i32` slot locals.
+/// Uses `align: 3` (8 B), matching `gobln-wasm/src/runtime.rs` allocator / shadow-stack alignment.
+fn emit_copy_wide_simd(f: &mut Function, dst_ptr: u32, dst_off: u32, src_ptr: u32, src_off: u32) {
+  for off in [0u32, 16u32] {
+    f.instruction(&Instruction::LocalGet(dst_ptr));
+    f.instruction(&Instruction::LocalGet(src_ptr));
+    f.instruction(&Instruction::V128Load(mem_arg(src_off + off, 3)));
+    f.instruction(&Instruction::V128Store(mem_arg(dst_off + off, 3)));
+  }
+}
+
 fn ir_to_wasm_ty(ty: IrType) -> Option<ValType> {
   match ty {
     IrType::Unit => None,
@@ -11810,7 +12018,7 @@ fn ir_to_wasm_ty(ty: IrType) -> Option<ValType> {
     IrType::F32 => Some(ValType::F32),
     IrType::F64 => Some(ValType::F64),
     IrType::F32x4 | IrType::F64x2 | IrType::Boolx4 | IrType::Boolx2 => Some(ValType::V128),
-    IrType::F32x8 | IrType::Boolx8 => None,
+    IrType::F32x8 | IrType::Boolx8 => Some(ValType::I32),
   }
 }
 
@@ -12193,7 +12401,12 @@ fn emit_load(f: &mut Function, ty: IrType, offset: u32) {
       f.instruction(&Instruction::V128Load(mem_arg(offset, 3)));
     }
     IrType::F32x8 | IrType::Boolx8 => {
-      f.instruction(&Instruction::Unreachable);
+      // Wide SIMD values are stored as `(lo: v128 @ +0, hi: v128 @ +16)`; `emit_load` returns
+      // the address of the 32-byte payload slot.
+      if offset != 0 {
+        f.instruction(&Instruction::I32Const(offset as i32));
+        f.instruction(&Instruction::I32Add);
+      }
     }
     IrType::I32
     | IrType::U16
