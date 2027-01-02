@@ -1352,7 +1352,18 @@ fn main() with(Console) {
     assert_eq!(map_sig.matches("ptr noalias align 32").count(), 1, "{map_sig}");
     assert_eq!(map_sig.matches("ptr noalias readonly align 32").count(), 2, "{map_sig}");
     assert!(map_fn.contains("call float @llvm.sqrt.f32("), "{map_fn}");
-    assert!(map_fn.contains("fdiv float 1.0, "), "{map_fn}");
+    let expect_x86_64 = gobln_llvm::host_target_header()
+        .and_then(|hdr| {
+            hdr.lines()
+                .find_map(|l| l.strip_prefix("target triple = "))
+                .map(|t| t.trim_matches('"').starts_with("x86_64"))
+        })
+        .unwrap_or(false);
+    if expect_x86_64 {
+        assert!(map_fn.contains("fdiv arcp afn float 1.0, "), "{map_fn}");
+    } else {
+        assert!(map_fn.contains("fdiv float 1.0, "), "{map_fn}");
+    }
     assert!(map_fn.contains("add nuw i64"), "{map_fn}");
     assert!(
         !raw_ll.contains(" reassoc ") && !raw_ll.contains(" contract "),

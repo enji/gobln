@@ -47,6 +47,17 @@ pub fn emit_llvm_ir(ir: &IrModule, mode: EmitMode) -> String {
     emitter.emit()
 }
 
+/// Returns `true` when the cached target triple from `host_target_header()` targets `x86_64`.
+fn is_x86_64_target() -> bool {
+    crate::host_target_header()
+        .and_then(|hdr| {
+            hdr.lines()
+                .find_map(|l| l.strip_prefix("target triple = "))
+                .map(|t| t.trim_matches('"').starts_with("x86_64"))
+        })
+        .unwrap_or(false)
+}
+
 struct LlvmEmitter<'a> {
     ir: &'a IrModule,
     mode: EmitMode,
@@ -7346,14 +7357,22 @@ declare i64 @gob_hob_wake(ptr, ptr)
                 self.store_local(ir_fn, *dst, &t);
             }
             IrInst::RsqrtApprox { dst, val, ty } => {
-                // Portable strict baseline: `1.0 / sqrt(val)` (no reassoc/contract/fast flags).
+                // On x86_64 + f32, emit `fdiv arcp afn float 1.0, sqrt(val)` (no `reassoc`,
+                // `contract`, or `fast` flags). Unlike scalar `@llvm.x86.sse.rsqrt.ss` (which
+                // blocks LLVM's loop vectorizer), LLVM widens this cleanly to `vrsqrtps %ymm` +
+                // 1 Newton-Raphson step on AVX/AVX2 targets and `rsqrtps %xmm` + NR1 on SSE2.
+                // `f64` and non-x86_64 targets stay on strict `1.0 / sqrt(val)`.
                 let vv = self.load_local(ir_fn, *val);
                 let lt = llvm_ty(*ty);
                 let suffix = if *ty == IrType::F32 { "f32" } else { "f64" };
                 let sq = self.tmp();
                 let t = self.tmp();
                 let _ = writeln!(self.out, "  {sq} = call {lt} @llvm.sqrt.{suffix}({lt} {vv})");
-                let _ = writeln!(self.out, "  {t} = fdiv {lt} 1.0, {sq}");
+                if *ty == IrType::F32 && is_x86_64_target() {
+                    let _ = writeln!(self.out, "  {t} = fdiv arcp afn {lt} 1.0, {sq}");
+                } else {
+                    let _ = writeln!(self.out, "  {t} = fdiv {lt} 1.0, {sq}");
+                }
                 self.store_local(ir_fn, *dst, &t);
             }
         }
