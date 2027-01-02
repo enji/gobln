@@ -18,7 +18,9 @@ use crate::effects::{
   CallGraphSccs, FnEffectFlags, compute_fn_effect_flags, inst_defs, inst_effect_flags, inst_uses, term_successors,
   visit_inst_locals_mut, visit_term_targets_mut, visit_term_uses_mut,
 };
-use crate::ir::{BasicBlock, BlockId, FuncId, IrBinOp, IrFunction, IrInst, IrModule, IrType, IrUnOp, LocalId, Terminator};
+use crate::ir::{
+  BasicBlock, BlockId, FuncId, IrBinOp, IrFunction, IrInst, IrModule, IrType, IrUnOp, LocalId, StringId, Terminator,
+};
 
 /// Tunable configuration for the pre-RC IR optimization pipeline (Phases 1 & 2).
 #[derive(Debug, Clone)]
@@ -4784,7 +4786,9 @@ pub fn hoist_soa_simd_out_of_loops(module: &mut IrModule) -> bool {
         pre_bb.insts.push(IrInst::Copy { dst: entry_v, src: uniq_pre });
         pre_bb.inst_locs.push(hoist_loc);
 
-        // Replace loop-internal SoaEnsureUnique / SoaLen / SoaColPtr for `family`.
+        // Replace loop-internal SoaEnsureUnique / SoaLen / SoaColPtr for `family`, and drop
+        // redundant loop-internal `Copy { dst, src }` between `family` locals so `entry_v` /
+        // `uniq_pre` is no longer loop-carried (eliminating intra-loop `RcInc`/`RcDec` ping-pong).
         let mut repl_map: HashMap<LocalId, LocalId> = HashMap::new();
         for &bi in &loop_set {
           let old_insts = std::mem::take(&mut func.blocks[bi].insts);
@@ -4793,8 +4797,9 @@ pub fn hoist_soa_simd_out_of_loops(module: &mut IrModule) -> bool {
             match inst {
               IrInst::SoaEnsureUnique { dst, vec } if family.contains(&dst) && family.contains(&vec) => {
                 repl_map.insert(dst, uniq_pre);
-                func.blocks[bi].insts.push(IrInst::Copy { dst, src: uniq_pre });
-                func.blocks[bi].inst_locs.push(loc);
+              }
+              IrInst::Copy { dst, src } if family.contains(&dst) && family.contains(&src) => {
+                // Redundant: every `family` local equals `uniq_pre` after preheader hoist.
               }
               IrInst::SoaLen { dst, vec } if family.contains(&vec) => {
                 if let Some(lp) = len_pre {
@@ -4823,18 +4828,32 @@ pub fn hoist_soa_simd_out_of_loops(module: &mut IrModule) -> bool {
             }
           }
         }
-        // Directly rewrite uses of hoisted `col_ptr` inside `loop_set` so `rc.rs`'s `raw_ptr_owners`
-        // points straight to `uniq_pre` even before copy propagation.
+        // Directly rewrite uses of hoisted `col_ptr` and `len_pre` inside `loop_set` so `rc.rs`'s
+        // `raw_ptr_owners` points straight to `uniq_pre` and bounds-check hoisting sees `len_pre`.
         if !repl_map.is_empty() {
           for &bi in &loop_set {
             for inst in &mut func.blocks[bi].insts {
-              if let IrInst::SoaColLoadSimd { col_ptr, .. } | IrInst::SoaColStoreSimd { col_ptr, .. } = inst
-                && let Some(&hoisted) = repl_map.get(col_ptr)
-              {
-                *col_ptr = hoisted;
+              match inst {
+                IrInst::SoaColLoadSimd { col_ptr, .. } | IrInst::SoaColStoreSimd { col_ptr, .. } => {
+                  if let Some(&hoisted) = repl_map.get(col_ptr) {
+                    *col_ptr = hoisted;
+                  }
+                }
+                IrInst::BinOp { lhs, rhs, .. } => {
+                  if let Some(&hoisted) = repl_map.get(lhs) {
+                    *lhs = hoisted;
+                  }
+                  if let Some(&hoisted) = repl_map.get(rhs) {
+                    *rhs = hoisted;
+                  }
+                }
+                _ => {}
               }
             }
           }
+        }
+        if let Some(lp) = len_pre {
+          let _ = hoist_counted_simd_bounds_checks(func, h, pre_idx, &loop_set, lp, &preds, &id_to_idx, &dom);
         }
         let _ = pure_family_defs;
         any_changed = true;
@@ -4904,19 +4923,497 @@ pub fn hoist_soa_simd_out_of_loops(module: &mut IrModule) -> bool {
         if !repl_map.is_empty() {
           for &bi in &loop_set {
             for inst in &mut func.blocks[bi].insts {
-              if let IrInst::SoaColLoadSimd { col_ptr, .. } | IrInst::SoaColStoreSimd { col_ptr, .. } = inst
-                && let Some(&hoisted) = repl_map.get(col_ptr)
-              {
-                *col_ptr = hoisted;
+              match inst {
+                IrInst::SoaColLoadSimd { col_ptr, .. } | IrInst::SoaColStoreSimd { col_ptr, .. } => {
+                  if let Some(&hoisted) = repl_map.get(col_ptr) {
+                    *col_ptr = hoisted;
+                  }
+                }
+                IrInst::BinOp { lhs, rhs, .. } => {
+                  if let Some(&hoisted) = repl_map.get(lhs) {
+                    *lhs = hoisted;
+                  }
+                  if let Some(&hoisted) = repl_map.get(rhs) {
+                    *rhs = hoisted;
+                  }
+                }
+                _ => {}
               }
             }
           }
+        }
+        if len_map.len() == 1 {
+          let lp = *len_map.values().next().unwrap();
+          let _ = hoist_counted_simd_bounds_checks(func, h, pre_idx, &loop_set, lp, &preds, &id_to_idx, &dom);
         }
         any_changed = true;
       }
     }
   }
   any_changed
+}
+
+/// Hoists per-iteration overflow-safe SIMD bounds checks (`idx <= len && len - idx >= width`)
+/// out of a counted loop `ci in 0..chunks` when every matched check uses `idx = ci * width`
+/// (or `ci << log2(width)`) and `len` is the hoisted preheader length `len_pre`.
+///
+/// Emits `chunks <= (len_pre >> log2(width))` once in the preheader (always true for
+/// `chunks == 0`, trapping via `IrInst::ContractTrap` + `Terminator::Trap` otherwise).
+fn hoist_counted_simd_bounds_checks(
+  func: &mut IrFunction,
+  h: usize,
+  pre_idx: usize,
+  loop_set: &HashSet<usize>,
+  len_pre: LocalId,
+  preds: &[Vec<usize>],
+  id_to_idx: &HashMap<BlockId, usize>,
+  dom: &[HashSet<usize>],
+) -> bool {
+  // 1. Match header condition `ci < chunks` (unsigned `Usize` `Ult`).
+  let Terminator::Branch {
+    cond,
+    then_bb,
+    else_bb,
+  } = func.blocks[h].term
+  else {
+    return false;
+  };
+  let (Some(&then_idx), Some(&else_idx)) = (id_to_idx.get(&then_bb), id_to_idx.get(&else_bb)) else {
+    return false;
+  };
+  if !loop_set.contains(&then_idx) || loop_set.contains(&else_idx) {
+    return false;
+  }
+  let mut header_cmp = None;
+  for inst in &func.blocks[h].insts {
+    if let IrInst::BinOp {
+      dst,
+      op: IrBinOp::Ult,
+      operand_ty: IrType::Usize,
+      lhs,
+      rhs,
+    } = *inst
+      && dst == cond
+    {
+      header_cmp = Some((lhs, rhs));
+    }
+  }
+  let Some((ci, chunks)) = header_cmp else {
+    return false;
+  };
+
+  // Collect constants and trivial Copy origins in preheader dominators + loop for clean matching.
+  let pre_dom = match dom.get(pre_idx) {
+    Some(d) => d,
+    None => return false,
+  };
+  let mut const_vals: HashMap<LocalId, u64> = HashMap::new();
+  let mut defs_in_loop: HashSet<LocalId> = HashSet::new();
+  let mut copy_origin_loop: HashMap<LocalId, LocalId> = HashMap::new();
+  let mut copy_origin_outside: HashMap<LocalId, LocalId> = HashMap::new();
+  let mut ci_outside_defs: Vec<(usize, Option<u64>, Option<LocalId>)> = Vec::new();
+  let mut ci_outside_non_trivial = false;
+  if func.params.iter().any(|(pid, _, _)| *pid == ci) {
+    return false;
+  }
+  for (bi, bb) in func.blocks.iter().enumerate() {
+    if loop_set.contains(&bi) {
+      continue;
+    }
+    let dominates_pre = pre_dom.contains(&bi);
+    for inst in &bb.insts {
+      for d in inst_defs(inst) {
+        if d == ci {
+          match *inst {
+            IrInst::ConstUsize { val, .. } => ci_outside_defs.push((bi, Some(val), None)),
+            IrInst::Copy { src, .. } => ci_outside_defs.push((bi, None, Some(src))),
+            _ => ci_outside_non_trivial = true,
+          }
+        }
+      }
+      if dominates_pre {
+        match *inst {
+          IrInst::ConstUsize { dst, val } => {
+            const_vals.insert(dst, val);
+          }
+          IrInst::Copy { dst, src } => {
+            copy_origin_outside.insert(dst, src);
+          }
+          _ => {}
+        }
+      }
+    }
+  }
+  for &bi in loop_set {
+    for inst in &func.blocks[bi].insts {
+      for d in inst_defs(inst) {
+        defs_in_loop.insert(d);
+      }
+      match *inst {
+        IrInst::ConstUsize { dst, val } => {
+          const_vals.insert(dst, val);
+        }
+        IrInst::Copy { dst, src } => {
+          copy_origin_loop.insert(dst, src);
+        }
+        _ => {}
+      }
+    }
+  }
+  if defs_in_loop.contains(&chunks) {
+    return false;
+  }
+  // Verify `ci` is initialized to 0 on a block dominating `pre_idx`, and never given another value outside the loop.
+  if ci_outside_non_trivial || ci_outside_defs.is_empty() {
+    return false;
+  }
+  let resolve_outside = |mut l: LocalId| -> LocalId {
+    for _ in 0..8 {
+      if let Some(&s) = copy_origin_outside.get(&l) {
+        l = s;
+      } else {
+        break;
+      }
+    }
+    l
+  };
+  let mut ci_zero_dom_found = false;
+  for (bi, val_opt, src_opt) in ci_outside_defs {
+    let val = if let Some(v) = val_opt {
+      Some(v)
+    } else if let Some(src) = src_opt {
+      let root = resolve_outside(src);
+      const_vals.get(&root).copied()
+    } else {
+      None
+    };
+    if val != Some(0) {
+      return false;
+    }
+    if pre_dom.contains(&bi) {
+      ci_zero_dom_found = true;
+    }
+  }
+  if !ci_zero_dom_found {
+    return false;
+  }
+  // Verify `ci` is only updated via `ci + 1` inside `loop_set` (no arbitrary reassignment/skip).
+  let mut ci_update_ok = true;
+  let mut ci_defs_count = 0usize;
+  let mut ci_family: HashSet<LocalId> = HashSet::from([ci]);
+  let mut grow = true;
+  while grow {
+    grow = false;
+    for &bi in loop_set {
+      for inst in &func.blocks[bi].insts {
+        if let IrInst::Copy { dst, src } = *inst
+          && dst == ci
+          && src != ci
+        {
+          // Allow `Copy(ci, next_ci)` only when `next_ci = ci + 1`.
+          let mut is_inc = false;
+          for &bi2 in loop_set {
+            for i2 in &func.blocks[bi2].insts {
+              if let IrInst::BinOp {
+                dst: d2,
+                op: IrBinOp::Add,
+                operand_ty: IrType::Usize,
+                lhs,
+                rhs,
+              } = *i2
+                && d2 == src
+              {
+                let is_ci_plus_1 = (lhs == ci && const_vals.get(&rhs).copied() == Some(1))
+                  || (rhs == ci && const_vals.get(&lhs).copied() == Some(1));
+                if is_ci_plus_1 {
+                  is_inc = true;
+                }
+              }
+            }
+          }
+          if is_inc {
+            grow |= ci_family.insert(src);
+          } else {
+            ci_update_ok = false;
+          }
+        }
+      }
+    }
+  }
+  for &bi in loop_set {
+    for inst in &func.blocks[bi].insts {
+      for d in inst_defs(inst) {
+        if d == ci {
+          ci_defs_count += 1;
+          match *inst {
+            IrInst::BinOp {
+              op: IrBinOp::Add,
+              operand_ty: IrType::Usize,
+              lhs,
+              rhs,
+              ..
+            } if (lhs == ci && const_vals.get(&rhs).copied() == Some(1))
+              || (rhs == ci && const_vals.get(&lhs).copied() == Some(1)) => {}
+            IrInst::Copy { src, .. } if ci_family.contains(&src) => {}
+            _ => {
+              ci_update_ok = false;
+            }
+          }
+        }
+      }
+    }
+  }
+  if !ci_update_ok || ci_defs_count != 1 {
+    return false;
+  }
+
+  // Helper: prove `idx` equals `ci * width` (where width is a power of 2 in {2, 4}).
+  let mut idx_width_map: HashMap<LocalId, u64> = HashMap::new();
+  for &bi in loop_set {
+    for inst in &func.blocks[bi].insts {
+      match *inst {
+        IrInst::BinOp {
+          dst,
+          op: IrBinOp::Mul,
+          operand_ty: IrType::Usize,
+          lhs,
+          rhs,
+        } => {
+          let w = if lhs == ci {
+            const_vals.get(&rhs).copied()
+          } else if rhs == ci {
+            const_vals.get(&lhs).copied()
+          } else {
+            None
+          };
+          if let Some(w @ (2 | 4)) = w {
+            idx_width_map.insert(dst, w);
+          }
+        }
+        IrInst::BinOp {
+          dst,
+          op: IrBinOp::Shl,
+          operand_ty: IrType::Usize,
+          lhs,
+          rhs,
+        } if lhs == ci => {
+          if let Some(sh @ (1 | 2)) = const_vals.get(&rhs).copied() {
+            idx_width_map.insert(dst, 1u64 << sh);
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+  let resolve_idx_width = |mut l: LocalId| -> Option<u64> {
+    for _ in 0..8 {
+      if let Some(&w) = idx_width_map.get(&l) {
+        return Some(w);
+      }
+      if let Some(&s) = copy_origin_loop.get(&l) {
+        l = s;
+      } else {
+        return None;
+      }
+    }
+    None
+  };
+  let is_len_pre = |mut l: LocalId| -> bool {
+    for _ in 0..8 {
+      if l == len_pre {
+        return true;
+      }
+      if let Some(&s) = copy_origin_loop.get(&l) {
+        l = s;
+      } else {
+        return false;
+      }
+    }
+    false
+  };
+
+  // 2. Match every bounds-check diamond inside `loop_set`.
+  //    Pattern:
+  //      bb_a: ... idx_le = Ule(idx, len); Branch(idx_le, bb_rem, bb_fail)
+  //      bb_rem (single pred bb_a): rem = Sub(len, idx); [w_loc = ConstUsize(width);] in_bounds = Uge(rem, w_loc); Branch(in_bounds, bb_ok, bb_fail)
+  //      bb_fail: ContractTrap(msg); Trap
+  let mut matched: Vec<(usize, u64, StringId)> = Vec::new();
+  for &bb_a in loop_set {
+    let Terminator::Branch {
+      cond: c_le,
+      then_bb: rem_id,
+      else_bb: fail_id,
+    } = func.blocks[bb_a].term
+    else {
+      continue;
+    };
+    let (Some(&bb_rem), Some(&bb_fail)) = (id_to_idx.get(&rem_id), id_to_idx.get(&fail_id)) else {
+      continue;
+    };
+    if !loop_set.contains(&bb_rem) {
+      continue;
+    }
+    if preds[bb_rem].len() != 1 || preds[bb_rem][0] != bb_a {
+      continue;
+    }
+    let Some(idx_local) = func.blocks[bb_a].insts.iter().rev().find_map(|i| match *i {
+      IrInst::BinOp {
+        dst,
+        op: IrBinOp::Ule,
+        operand_ty: IrType::Usize,
+        lhs,
+        rhs,
+      } if dst == c_le && is_len_pre(rhs) => Some(lhs),
+      _ => None,
+    }) else {
+      continue;
+    };
+    let Some(idx_w) = resolve_idx_width(idx_local) else {
+      continue;
+    };
+    let Terminator::Branch {
+      cond: c_ge,
+      then_bb: _ok_id,
+      else_bb: fail_id2,
+    } = func.blocks[bb_rem].term
+    else {
+      continue;
+    };
+    if fail_id2 != fail_id {
+      continue;
+    }
+    let rem_check_w = (|| -> Option<u64> {
+      let mut rem_dst = None;
+      let mut ge_w = None;
+      for inst in &func.blocks[bb_rem].insts {
+        match *inst {
+          IrInst::BinOp {
+            dst,
+            op: IrBinOp::Sub,
+            operand_ty: IrType::Usize,
+            lhs,
+            rhs,
+          } if is_len_pre(lhs) && rhs == idx_local => {
+            rem_dst = Some(dst);
+          }
+          IrInst::BinOp {
+            dst,
+            op: IrBinOp::Uge,
+            operand_ty: IrType::Usize,
+            lhs,
+            rhs,
+          } if dst == c_ge && rem_dst == Some(lhs) => {
+            ge_w = const_vals.get(&rhs).copied();
+          }
+          _ => {}
+        }
+      }
+      ge_w
+    })();
+    if rem_check_w != Some(idx_w) {
+      continue;
+    }
+    let trap_msg = match (&func.blocks[bb_fail].insts[..], &func.blocks[bb_fail].term) {
+      ([IrInst::ContractTrap { msg }], Terminator::Trap { .. }) => *msg,
+      _ => continue,
+    };
+    matched.push((bb_a, idx_w, trap_msg));
+  }
+  if matched.is_empty() {
+    return false;
+  }
+
+  // 3. Emit one preheader guard per distinct `width` (e.g. `chunks <= (len_pre >> log2(width))`).
+  let mut guard_widths: Vec<(u64, StringId)> = Vec::new();
+  for &(_, w, msg) in &matched {
+    if !guard_widths.iter().any(|(ew, _)| *ew == w) {
+      guard_widths.push((w, msg));
+    }
+  }
+  let h_id = func.blocks[h].id;
+  let hoist_loc = func.blocks[pre_idx].inst_locs.last().copied().unwrap_or_default();
+  let mut cur_pre_idx = pre_idx;
+  let mut next_bb_id = func.blocks.iter().map(|b| b.id.0).max().unwrap_or(0) + 1;
+  let guard_count = guard_widths.len();
+
+  for (gi, (w, msg)) in guard_widths.into_iter().enumerate() {
+    let shift = if w == 4 { 2u64 } else { 1u64 };
+    let sh_loc = LocalId(func.locals.len() as u32);
+    func.locals.push(IrType::Usize);
+    let max_chunks = LocalId(func.locals.len() as u32);
+    func.locals.push(IrType::Usize);
+    let ok = LocalId(func.locals.len() as u32);
+    func.locals.push(IrType::Bool);
+
+    let fail_id = BlockId(next_bb_id);
+    next_bb_id += 1;
+    let cont_id = if gi + 1 == guard_count {
+      h_id
+    } else {
+      let id = BlockId(next_bb_id);
+      next_bb_id += 1;
+      id
+    };
+
+    let pre_bb = &mut func.blocks[cur_pre_idx];
+    pre_bb.insts.push(IrInst::ConstUsize { dst: sh_loc, val: shift });
+    pre_bb.inst_locs.push(hoist_loc);
+    pre_bb.insts.push(IrInst::BinOp {
+      dst: max_chunks,
+      op: IrBinOp::Lshr,
+      operand_ty: IrType::Usize,
+      lhs: len_pre,
+      rhs: sh_loc,
+    });
+    pre_bb.inst_locs.push(hoist_loc);
+    pre_bb.insts.push(IrInst::BinOp {
+      dst: ok,
+      op: IrBinOp::Ule,
+      operand_ty: IrType::Usize,
+      lhs: chunks,
+      rhs: max_chunks,
+    });
+    pre_bb.inst_locs.push(hoist_loc);
+    pre_bb.term = Terminator::Branch {
+      cond: ok,
+      then_bb: cont_id,
+      else_bb: fail_id,
+    };
+
+    func.blocks.push(BasicBlock {
+      id: fail_id,
+      inst_locs: vec![hoist_loc],
+      insts: vec![IrInst::ContractTrap { msg }],
+      term: Terminator::Trap {
+        reason: Some("SoaVec SIMD index out of bounds".to_string()),
+        loc: hoist_loc,
+      },
+    });
+    if cont_id != h_id {
+      func.blocks.push(BasicBlock {
+        id: cont_id,
+        inst_locs: vec![],
+        insts: vec![],
+        term: Terminator::Jump { target: h_id },
+      });
+      cur_pre_idx = func.blocks.len() - 1;
+    }
+  }
+
+  // 4. Bypass matched per-iteration bounds-check diamonds inside `loop_set`.
+  for (bb_a, _, _) in matched {
+    let Terminator::Branch { then_bb: rem_id, .. } = func.blocks[bb_a].term else {
+      continue;
+    };
+    let Some(&bb_rem) = id_to_idx.get(&rem_id) else {
+      continue;
+    };
+    let Terminator::Branch { then_bb: ok_id, .. } = func.blocks[bb_rem].term else {
+      continue;
+    };
+    func.blocks[bb_a].term = Terminator::Jump { target: ok_id };
+  }
+  true
 }
 
 #[cfg(test)]
@@ -5108,6 +5605,222 @@ mod soa_simd_hoist_tests {
     assert_eq!(body.iter().filter(|i| matches!(i, IrInst::SoaEnsureUnique { .. })).count(), 0);
     assert_eq!(body.iter().filter(|i| matches!(i, IrInst::SoaLen { .. })).count(), 0);
     assert_eq!(body.iter().filter(|i| matches!(i, IrInst::SoaColPtr { .. })).count(), 0);
+    // Redundant loop-carried Copy(acc, uniq) must also be removed to eliminate intra-loop RC churn.
+    assert_eq!(
+      body
+        .iter()
+        .filter(|i| matches!(i, IrInst::Copy { dst, src } if *dst == LocalId(1) && *src == LocalId(9)))
+        .count(),
+      0
+    );
+  }
+
+  fn make_counted_bounds_module(mul_factor: u64, use_add: bool) -> IrModule {
+    // 0=preheader -> 1=header -> 2=body_check -> 3=rem_check -> 4=ok_body -> 1, {2,3}->5=fail, 1->6=exit
+    let locals = vec![
+      IrType::SoaVecPtr, // 0: s
+      IrType::SoaVecPtr, // 1: acc
+      IrType::Usize,     // 2: ci
+      IrType::Usize,     // 3: chunks
+      IrType::Bool,      // 4: h_cond
+      IrType::Usize,     // 5: k (4 or 1)
+      IrType::Usize,     // 6: idx
+      IrType::Usize,     // 7: len
+      IrType::Bool,      // 8: idx_le
+      IrType::Usize,     // 9: rem
+      IrType::Usize,     // 10: w4
+      IrType::Bool,      // 11: in_bounds
+      IrType::SoaColPtr, // 12: col_ptr
+      IrType::F32x4,     // 13: v
+      IrType::SoaVecPtr, // 14: uniq
+      IrType::Usize,     // 15: one
+      IrType::Usize,     // 16: next_ci
+    ];
+    let idx_op = if use_add { IrBinOp::Add } else { IrBinOp::Mul };
+    let blocks = vec![
+      BasicBlock {
+        id: BlockId(0),
+        inst_locs: vec![Some(SourceLocId(0)); 3],
+        insts: vec![
+          IrInst::Copy { dst: LocalId(1), src: LocalId(0) },
+          IrInst::ConstUsize { dst: LocalId(2), val: 0 },
+          IrInst::ConstUsize { dst: LocalId(3), val: 10 },
+        ],
+        term: Terminator::Jump { target: BlockId(1) },
+      },
+      BasicBlock {
+        id: BlockId(1),
+        inst_locs: vec![Some(SourceLocId(0))],
+        insts: vec![IrInst::BinOp {
+          dst: LocalId(4),
+          op: IrBinOp::Ult,
+          operand_ty: IrType::Usize,
+          lhs: LocalId(2),
+          rhs: LocalId(3),
+        }],
+        term: Terminator::Branch {
+          cond: LocalId(4),
+          then_bb: BlockId(2),
+          else_bb: BlockId(6),
+        },
+      },
+      BasicBlock {
+        id: BlockId(2),
+        inst_locs: vec![Some(SourceLocId(0)); 4],
+        insts: vec![
+          IrInst::ConstUsize { dst: LocalId(5), val: mul_factor },
+          IrInst::BinOp {
+            dst: LocalId(6),
+            op: idx_op,
+            operand_ty: IrType::Usize,
+            lhs: LocalId(2),
+            rhs: LocalId(5),
+          },
+          IrInst::SoaLen { dst: LocalId(7), vec: LocalId(1) },
+          IrInst::BinOp {
+            dst: LocalId(8),
+            op: IrBinOp::Ule,
+            operand_ty: IrType::Usize,
+            lhs: LocalId(6),
+            rhs: LocalId(7),
+          },
+        ],
+        term: Terminator::Branch {
+          cond: LocalId(8),
+          then_bb: BlockId(3),
+          else_bb: BlockId(5),
+        },
+      },
+      BasicBlock {
+        id: BlockId(3),
+        inst_locs: vec![Some(SourceLocId(0)); 3],
+        insts: vec![
+          IrInst::BinOp {
+            dst: LocalId(9),
+            op: IrBinOp::Sub,
+            operand_ty: IrType::Usize,
+            lhs: LocalId(7),
+            rhs: LocalId(6),
+          },
+          IrInst::ConstUsize { dst: LocalId(10), val: 4 },
+          IrInst::BinOp {
+            dst: LocalId(11),
+            op: IrBinOp::Uge,
+            operand_ty: IrType::Usize,
+            lhs: LocalId(9),
+            rhs: LocalId(10),
+          },
+        ],
+        term: Terminator::Branch {
+          cond: LocalId(11),
+          then_bb: BlockId(4),
+          else_bb: BlockId(5),
+        },
+      },
+      BasicBlock {
+        id: BlockId(4),
+        inst_locs: vec![Some(SourceLocId(0)); 8],
+        insts: vec![
+          IrInst::SoaColPtr { dst: LocalId(12), vec: LocalId(1), col: 0 },
+          IrInst::SoaColLoadSimd {
+            dst: LocalId(13),
+            col_ptr: LocalId(12),
+            idx: LocalId(6),
+            ty: IrType::F32x4,
+          },
+          IrInst::SoaEnsureUnique { dst: LocalId(14), vec: LocalId(1) },
+          IrInst::SoaColStoreSimd {
+            col_ptr: LocalId(12),
+            idx: LocalId(6),
+            val: LocalId(13),
+            ty: IrType::F32x4,
+          },
+          IrInst::Copy { dst: LocalId(1), src: LocalId(14) },
+          IrInst::ConstUsize { dst: LocalId(15), val: 1 },
+          IrInst::BinOp {
+            dst: LocalId(16),
+            op: IrBinOp::Add,
+            operand_ty: IrType::Usize,
+            lhs: LocalId(2),
+            rhs: LocalId(15),
+          },
+          IrInst::Copy { dst: LocalId(2), src: LocalId(16) },
+        ],
+        term: Terminator::Jump { target: BlockId(1) },
+      },
+      BasicBlock {
+        id: BlockId(5),
+        inst_locs: vec![Some(SourceLocId(0))],
+        insts: vec![IrInst::ContractTrap {
+          msg: crate::ir::StringId(0),
+        }],
+        term: Terminator::Trap {
+          reason: Some("oob".to_string()),
+          loc: Some(SourceLocId(0)),
+        },
+      },
+      BasicBlock {
+        id: BlockId(6),
+        inst_locs: vec![],
+        insts: vec![],
+        term: Terminator::Return {
+          value: Some(LocalId(1)),
+        },
+      },
+    ];
+    IrModule {
+      module_name: None,
+      source_locs: vec![],
+      structs: vec![],
+      enums: vec![],
+      inline_arrays: vec![],
+      dicts: vec![],
+      extern_fns: vec![],
+      strings: vec!["oob".to_string()],
+      functions: vec![IrFunction {
+        id: FuncId(0),
+        name: "counted_simd".to_string(),
+        params: vec![(LocalId(0), IrType::SoaVecPtr, crate::ir::Ownership::Owned)],
+        ret_type: IrType::SoaVecPtr,
+        locals,
+        blocks,
+        effects: FnEffectFlags::empty(),
+      }],
+      entry_func: Some(FuncId(0)),
+      exports: vec![],
+      tests: vec![],
+      required_runtime_features: Default::default(),
+    }
+  }
+
+  #[test]
+  fn hoists_bounds_check_for_counted_mul4_loop() {
+    let mut m = make_counted_bounds_module(4, false);
+    assert!(hoist_soa_simd_out_of_loops(&mut m));
+    let f = &m.functions[0];
+    // Preheader now checks `chunks <= (len >> 2)` via Branch.
+    assert!(f.blocks[0].insts.iter().any(|i| matches!(i, IrInst::BinOp { op: IrBinOp::Lshr, .. })));
+    assert!(matches!(f.blocks[0].term, Terminator::Branch { .. }));
+    // Per-iteration check block `bb2` now jumps unconditionally to `bb4`.
+    assert!(matches!(f.blocks[2].term, Terminator::Jump { target: BlockId(4) }));
+  }
+
+  #[test]
+  fn keeps_bounds_check_for_non_mul_width_index() {
+    let mut m = make_counted_bounds_module(1, true);
+    assert!(hoist_soa_simd_out_of_loops(&mut m));
+    let f = &m.functions[0];
+    // Preheader must NOT emit a hoisted Lshr bounds guard.
+    assert!(!f.blocks[0].insts.iter().any(|i| matches!(i, IrInst::BinOp { op: IrBinOp::Lshr, .. })));
+    // Per-iteration check block `bb2` must retain its Branch to `bb3`/`bb5`.
+    assert!(matches!(
+      f.blocks[2].term,
+      Terminator::Branch {
+        then_bb: BlockId(3),
+        else_bb: BlockId(5),
+        ..
+      }
+    ));
   }
 
   #[test]
