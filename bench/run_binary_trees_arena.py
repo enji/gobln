@@ -33,8 +33,8 @@ BENCH_DIR = ROOT / "bench"
 BUILD_DIR = Path("/tmp/gobln-bench-arena")
 RESULTS_DIR = BENCH_DIR / "results"
 
-GOB_SRC = BENCH_DIR / "gob" / "binary_trees_arena.gob"
-RUST_SRC = BENCH_DIR / "rust" / "src" / "bin" / "binary_trees_arena.rs"
+GOB_SRC = BENCH_DIR / "binary_trees_arena" / "gob.gob"
+RUST_SRC = BENCH_DIR / "binary_trees_arena" / "rust.rs"
 REC_ENUM_REF_JSON = RESULTS_DIR / "binary_trees_compare_9dd90f5.json"
 
 GOB_BIN = ROOT / "target" / "release" / "gob"
@@ -334,7 +334,7 @@ def main() -> int:
                     "allocator": v.get("allocator", "glibc" if "native" in k or "rust" in k else None),
                 }
                 for k, v in rec_ref["timings"].items()
-                if k in ("gobln_native", "gobln_native_tcmalloc", "gobln_cwasm", "rust_o2", "rust_o2_tcmalloc", "ocaml", "koka")
+                if k in ("gobln_native", "gobln_native_tcmalloc", "gobln_cwasm", "rust_o2", "rust_o2_tcmalloc")
             },
         }
 

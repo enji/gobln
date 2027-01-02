@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""Cross-language recursive-enum `binary_trees` benchmark harness.
+"""Gobln vs. Rust recursive-enum `binary_trees` benchmark harness.
 
 Compares pure recursive algebraic trees (NO Arena[T], NO Vec-index pool, NO bump allocator):
   1. Gobln Native LLVM (`OptLevel::O2`, release `libgobln_runtime.a`)
   2. Gobln Core Wasm (`.cwasm` via `wasmtime run --allow-precompiled`)
   3. Rust (`Box<Tree>`, `-C opt-level=2`)
   4. Rust (`Box<Tree>`, `-C opt-level=3`)
-  5. OCaml (`ocamlopt -O2`, logs `flambda` status)
-  6. Koka (`koka -O2`, stages `binary-trees.kk` for Koka's `_` -> `/` module rule)
 
 Verifies byte-identical stdout across every available target, times with `hyperfine`,
 and writes `bench/results/binary_trees_compare_<short_sha>.{json,md}`.
@@ -32,10 +30,8 @@ BENCH_DIR = ROOT / "bench"
 BUILD_DIR = BENCH_DIR / "build" / "binary_trees"
 RESULTS_DIR = BENCH_DIR / "results"
 
-GOB_SRC = BENCH_DIR / "gob" / "binary_trees.gob"
-RUST_SRC = BENCH_DIR / "rust" / "src" / "bin" / "binary_trees.rs"
-OCAML_SRC = BENCH_DIR / "ocaml" / "binary_trees.ml"
-KOKA_SRC = BENCH_DIR / "koka" / "binary_trees.kk"
+GOB_SRC = BENCH_DIR / "binary_trees" / "gob.gob"
+RUST_SRC = BENCH_DIR / "binary_trees" / "rust.rs"
 
 GOB_BIN = ROOT / "target" / "release" / "gob"
 RUNTIME_LIB = ROOT / "target" / "release" / "libgobln_runtime.a"
@@ -72,17 +68,6 @@ def cpu_model() -> str:
     except OSError:
         pass
     return platform.processor() or "unknown"
-
-
-def ocaml_flambda_status() -> str:
-    try:
-        out = subprocess.check_output(["ocamlopt", "-config"], text=True, stderr=subprocess.STDOUT)
-        for line in out.splitlines():
-            if line.startswith("flambda:"):
-                return line.split(":", 1)[1].strip()
-    except Exception:
-        pass
-    return "unknown"
 
 
 def expected_output_check(stdout: str, label: str) -> None:
@@ -123,7 +108,6 @@ def main() -> int:
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     short_sha = first_line(["git", "rev-parse", "--short", "HEAD"])
-    flambda = ocaml_flambda_status()
     tcmalloc_lib = find_tcmalloc_minimal(args.tcmalloc_lib)
 
     print("==> Building release gob and telemetry-free gobln-runtime...")
@@ -220,44 +204,6 @@ def main() -> int:
             skipped.append(("rust_o2_tcmalloc", "libtcmalloc_minimal.so not installed"))
     else:
         skipped.append(("rust", "rustc not installed"))
-
-    # 5. OCaml
-    if shutil.which("ocamlopt"):
-        ocaml_bin = BUILD_DIR / "bt_ocaml"
-        run(["ocamlopt", "-O2", "-o", str(ocaml_bin), str(OCAML_SRC)])
-        targets.append((
-            "ocaml",
-            "OCaml (`-O2`)",
-            [str(ocaml_bin)],
-            ocaml_bin,
-            f"`flambda: {flambda}`, tracing GC minor/major heap",
-            "ocaml_gc",
-            None,
-        ))
-    else:
-        skipped.append(("ocaml", "ocamlopt not installed"))
-
-    # 6. Koka
-    if shutil.which("koka"):
-        koka_stage = BUILD_DIR / "koka-src"
-        koka_build = BUILD_DIR / "koka-build"
-        koka_stage.mkdir(parents=True, exist_ok=True)
-        koka_build.mkdir(parents=True, exist_ok=True)
-        staged = koka_stage / "binary-trees.kk"
-        shutil.copy2(KOKA_SRC, staged)
-        koka_bin = BUILD_DIR / "bt_koka"
-        run(["koka", "-O2", f"-i{koka_stage}", f"--builddir={koka_build}", "-o", str(koka_bin), str(staged)])
-        targets.append((
-            "koka",
-            "Koka (`-O2`)",
-            [str(koka_bin)],
-            koka_bin,
-            "Perceus RC + `kklib`/`mimalloc`, unboxed `Leaf`, TRMC",
-            "mimalloc (bundled)",
-            None,
-        ))
-    else:
-        skipped.append(("koka", "koka not installed"))
 
     print("==> Verifying byte-identical stdout across all targets...")
     ref_out: str | None = None
@@ -374,9 +320,6 @@ def main() -> int:
         "nproc": os.cpu_count(),
         "os": first_line(["uname", "-srm"]),
         "rustc": first_line(["rustc", "--version"]),
-        "ocamlopt": first_line(["ocamlopt", "-version"]),
-        "ocaml_flambda": flambda,
-        "koka": first_line(["koka", "--version"]),
         "wasmtime": first_line(["wasmtime", "--version"]),
         "hyperfine": first_line(["hyperfine", "--version"]),
         "tcmalloc_minimal": str(tcmalloc_lib) if tcmalloc_lib is not None else None,
@@ -388,8 +331,7 @@ def main() -> int:
 
     fairness_notes = [
         "Every implementation uses a pure recursive algebraic tree (`enum Tree { Leaf, Node(Tree, Tree) }`, `check(make(d)) == 2^(d+1) - 1`). No `Arena[T]`, `Vec`-index pool, or custom bump allocator is used.",
-        "Mixed-`enum` `Leaf` unboxing asymmetry: since `9dd90f5`, Gobln unboxes nullary variants of mixed `enum`s (`Tree::Leaf`) via static immortal sentinels (`rc = -1`; `.rodata` `16 B` `align 16` on Native LLVM, `8 B` `static_data` on Core Wasm; 0 B heap allocation per `Leaf`). `bench/rust/src/bin/binary_trees.rs` (kept unchanged from `ed3cd00` for historical comparability) still heap-allocates `Box::new(Tree::Leaf)` (`size_of::<Tree>() = 16 B`, `32 B` glibc chunk per `Leaf`). Koka uses unboxed `kk_datatype_from_tag(1)` (0 B heap) with bundled `kklib`/`mimalloc` and TRMC/destructive reuse.",
-        f"OCaml uses `ocamlopt {env_meta['ocamlopt']}` with `flambda: {flambda}` and its generational tracing minor/major heap.",
+        "Mixed-`enum` `Leaf` unboxing asymmetry: since `9dd90f5`, Gobln unboxes nullary variants of mixed `enum`s (`Tree::Leaf`) via static immortal sentinels (`rc = -1`; `.rodata` `16 B` `align 16` on Native LLVM, `8 B` `static_data` on Core Wasm; 0 B heap allocation per `Leaf`). `bench/binary_trees/rust.rs` (kept unchanged from `ed3cd00` for historical comparability) still heap-allocates `Box::new(Tree::Leaf)` (`size_of::<Tree>() = 16 B`, `32 B` glibc chunk per `Leaf`).",
         "Allocator note: glibc's `brk`/page churn disproportionately penalized Rust's `16 B` `Box` chunks (`ed3cd00` audit context), so both `glibc` and `LD_PRELOAD` `tcmalloc_min` rows are recorded.",
         "Gobln optimization commits since `ed3cd00`: `49d80ad` (`gob_alloc_uninit` for `EnumNew` + drop redundant Unix64 `16 B` `META_HDR`), `adc32ab` (borrowed-child RC elision in `rc.rs` + `f(x_borrowed, x_owned)` aliasing fix), and `9dd90f5` (static immortal sentinel unboxing for nullary variants of mixed `enum`s).",
         "Stdout uses exact CLBG tab-separated lines and was verified byte-for-byte identical across all targets (including `LD_PRELOAD` runs).",
@@ -412,7 +354,7 @@ def main() -> int:
         "",
         f"- **Commit:** `{short_sha}`",
         f"- **Host:** `{env_meta['cpu']}` ({env_meta['nproc']}T), `{env_meta['os']}`",
-        f"- **Toolchains:** `gob` release (telemetry-free `libgobln_runtime.a`), `{env_meta['rustc']}`, `ocamlopt {env_meta['ocamlopt']}` (`flambda: {flambda}`), `{env_meta['koka']}`, `{env_meta['wasmtime']}`, `{env_meta['hyperfine']}`"
+        f"- **Toolchains:** `gob` release (telemetry-free `libgobln_runtime.a`), `{env_meta['rustc']}`, `{env_meta['wasmtime']}`, `{env_meta['hyperfine']}`"
         + (f", `tcmalloc_minimal: {tcmalloc_lib}`" if tcmalloc_lib is not None else ""),
         f"- **Protocol:** byte-identical stdout verified across all targets → `hyperfine --warmup {WARMUP} --runs {RUNS}` (`--shell=none` for direct targets; `env LD_PRELOAD=...` for `tcmalloc_min`)",
         "",

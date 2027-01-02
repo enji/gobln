@@ -25,6 +25,21 @@ env:
   WASM_TOOLS_VERSION: "1.263.0"
 
 jobs:
+  fmt:
+    name: Format Check
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (with rustfmt)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
   test:
     name: Build & Test (Native LLVM + Core Wasm)
     runs-on: ubuntu-24.04
@@ -58,6 +73,9 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
 
@@ -84,12 +102,22 @@ jobs:
           cargo build --release -p gobln-runtime
           cargo build --release -p gobln-cli --bin gob
 
-      - name: Run full workspace test suite
-        run: env -u RUST_MIN_STACK cargo test --workspace --exclude gobln-rt-hob-backend
+      - name: Run full workspace test suite (nextest)
+        run: env -u RUST_MIN_STACK cargo nextest run --profile ci --workspace --exclude gobln-rt-hob-backend
+
+      - name: Run workspace doctests
+        run: env -u RUST_MIN_STACK cargo test --doc --workspace --exclude gobln-rt-hob-backend
 
       - name: Check benchmark programs and benchmark script syntax
         run: |
-          ./target/release/gob check bench/gob/sieve.gob
-          ./target/release/gob check bench/gob/fannkuch_redux.gob
-          ./target/release/gob check bench/gob/spectral_norm.gob
-          python3 -m py_compile bench/run_suite_compare.py
+          ./target/release/gob check bench/sieve/gob.gob
+          ./target/release/gob check bench/fannkuch_redux/gob.gob
+          ./target/release/gob check bench/spectral_norm/gob.gob
+          ./target/release/gob check bench/combined_soa/gob-full.gob
+          ./target/release/gob check bench/combined_soa/gob-strict-sqrt.gob
+          ./target/release/gob check bench/combined_soa/gob-strict-all.gob
+          python3 -m py_compile \
+            bench/run_suite_compare.py \
+            bench/run_binary_trees.py \
+            bench/run_binary_trees_arena.py \
+            bench/run_p1_bench.py

@@ -29,8 +29,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BENCH_DIR = ROOT / "bench"
-GOB_DIR = BENCH_DIR / "gob"
-RUST_DIR = BENCH_DIR / "rust"
 BUILD_DIR = BENCH_DIR / "build"
 RESULTS_DIR = BENCH_DIR / "results"
 
@@ -226,7 +224,10 @@ def main() -> int:
         "--quiet",
     ])
     run(["cargo", "build", "--offline", "--release", "-p", "gobln-cli", "--bin", "gob", "--quiet"])
-    run(["cargo", "build", "--offline", "--release", "--manifest-path", str(RUST_DIR / "Cargo.toml"), "--quiet"])
+    BUILD_DIR.mkdir(parents=True, exist_ok=True)
+    for w in WORKLOADS:
+        name = w["name"]
+        run(["rustc", "--edition=2024", "-C", "opt-level=3", str(BENCH_DIR / name / "rust.rs"), "-o", str(BUILD_DIR / f"{name}_rust")])
 
     env_meta = {
         "date": dt.date.today().isoformat(),
@@ -244,7 +245,7 @@ def main() -> int:
         "hyperfine": first_line(["hyperfine", "--version"]),
         "gob_native_flags": "gob build --target native (OptLevel::O2, default non-telemetry release libgobln_runtime.a; Phase A links --features alloc-telemetry)",
         "gob_wasm_flags": "gob build --target wasi + wasmtime compile (.cwasm)",
-        "rust_flags": "cargo build --release (Cargo defaults: opt-level=3, lto=false, codegen-units=16)",
+        "rust_flags": "rustc --edition=2024 -C opt-level=3",
         "cwasm_runner": "wasmtime run --allow-precompiled <file>.cwasm (includes subprocess + engine startup)",
     }
 
@@ -253,12 +254,12 @@ def main() -> int:
     sizes: dict[str, dict[str, int | None]] = {}
     for w in WORKLOADS:
         name = w["name"]
-        src = GOB_DIR / f"{name}.gob"
+        src = BENCH_DIR / name / "gob.gob"
         wasm_p = BUILD_DIR / f"{name}.wasm"
         cwasm_p = BUILD_DIR / f"{name}.cwasm"
         ir_p = BUILD_DIR / f"{name}.ir"
         nat_p = BUILD_DIR / f"{name}_native"
-        rust_p = RUST_DIR / "target" / "release" / name
+        rust_p = BUILD_DIR / f"{name}_rust"
 
         ir_proc = run([str(GOB_BIN), "build", "--target", "wasi", "--emit-ir", str(src), "-o", str(wasm_p)], capture=True)
         ir_p.write_text(ir_proc.stdout)
@@ -281,7 +282,7 @@ def main() -> int:
 
     # Build nbody N=1000 smoke artifacts for fast pre-timing leak check.
     nbody_smoke_gob = BUILD_DIR / "nbody_smoke.gob"
-    nbody_smoke_gob.write_text((GOB_DIR / "nbody.gob").read_text().replace("const STEPS: i64 = 50000000i64;", "const STEPS: i64 = 1000i64;"))
+    nbody_smoke_gob.write_text((BENCH_DIR / "nbody" / "gob.gob").read_text().replace("const STEPS: i64 = 50000000i64;", "const STEPS: i64 = 1000i64;"))
     nbody_smoke_wasm = BUILD_DIR / "nbody_smoke.wasm"
     nbody_smoke_cwasm = BUILD_DIR / "nbody_smoke.cwasm"
     nbody_smoke_nat = BUILD_DIR / "nbody_smoke_native"
@@ -301,13 +302,13 @@ def main() -> int:
             gate_wasm = nbody_smoke_wasm
             gate_cwasm = nbody_smoke_cwasm
             gate_nat = nbody_smoke_nat
-            rust_cmd = [str(RUST_DIR / "target" / "release" / "nbody"), "1000"]
+            rust_cmd = [str(BUILD_DIR / "nbody_rust"), "1000"]
         else:
-            gate_src = GOB_DIR / f"{name}.gob"
+            gate_src = BENCH_DIR / name / "gob.gob"
             gate_wasm = BUILD_DIR / f"{name}.wasm"
             gate_cwasm = BUILD_DIR / f"{name}.cwasm"
             gate_nat = BUILD_DIR / f"{name}_native"
-            rust_cmd = [str(RUST_DIR / "target" / "release" / name)]
+            rust_cmd = [str(BUILD_DIR / f"{name}_rust")]
 
         out_wasm = run(["wasmtime", "run", "--allow-precompiled", str(gate_cwasm)], capture=True).stdout.strip()
         out_nat = run([str(gate_nat)], capture=True).stdout.strip()
@@ -355,7 +356,7 @@ def main() -> int:
         name = w["name"]
         cwasm_p = BUILD_DIR / f"{name}.cwasm"
         nat_p = BUILD_DIR / f"{name}_native"
-        rust_p = RUST_DIR / "target" / "release" / name
+        rust_p = BUILD_DIR / f"{name}_rust"
         hf_json = BUILD_DIR / f"hf_{name}.json"
 
         # Verify full nbody (N=50M) checksum once before/during reporting.
