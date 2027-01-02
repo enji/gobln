@@ -39,33 +39,12 @@ RUNTIME_TELEMETRY_LIB = RUNTIME_TELEMETRY_TARGET / "release" / "libgobln_runtime
 
 WORKLOADS = [
     {
-        "name": "p12_scan",
-        "params": "REPEAT=10, TARGET=500",
-        "warmup": 2,
-        "runs": 5,
-        "kind": "exact",
-    },
-    {
-        "name": "p12_unfold",
-        "params": "REPEAT=10, TARGET=500",
-        "warmup": 2,
-        "runs": 5,
-        "kind": "exact",
-    },
-    {
         "name": "nbody",
         "params": "STEPS=50000000",
         "warmup": 1,
         "runs": 3,
         "kind": "nbody",
         "expected": (-0.169075164, -0.169059907),
-    },
-    {
-        "name": "rc_stress",
-        "params": "ROUNDS=2000",
-        "warmup": 3,
-        "runs": 10,
-        "kind": "exact",
     },
 ]
 

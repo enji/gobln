@@ -1,57 +1,31 @@
 # Benchmarks (Gobln vs. Rust)
 
-Benchmarks live in one directory per benchmark containing only Gobln and Rust sources (`gob.gob` / `rust.rs` for single-variant benchmarks, or kebab-case variants such as `gob-full.gob` / `rust-strict.rs`). Non-Rust comparison targets were removed to keep harnesses, CI checks, and maintenance scoped to the primary systems baseline.
+Benchmarks live in one directory per benchmark containing only Gobln and Rust sources (`gob.gob` / `rust.rs`, or kebab-case variants such as `gob-full.gob` / `rust-strict.rs`). Non-Rust comparison targets and legacy P12 micro-benchmarks (`p12_scan`, `p12_unfold`, `rc_stress`) have been pruned.
 
-## Layout
+## Retained Benchmarks
 
-- `binary_trees/` (`gob.gob`, `rust.rs`)
-- `binary_trees_arena/` (`gob.gob`, `rust.rs`)
-- `combined_soa/` (`gob-full.gob`, `gob-strict-all.gob`, `gob-strict-sqrt.gob`, `rust-strict.rs`)
-- `fannkuch_redux/` (`gob.gob`, `rust.rs`)
-- `nbody/` (`gob.gob`, `rust.rs`)
-- `nqueen/` (`gob.gob`, `rust.rs`)
-- `p12_scan/` (`gob.gob`, `rust.rs`)
-- `p12_unfold/` (`gob.gob`, `rust.rs`)
-- `rc_stress/` (`gob.gob`, `rust.rs`)
-- `sieve/` (`gob.gob`, `rust.rs`)
-- `spectral_norm/` (`gob.gob`, `rust.rs`)
+| Directory | Files | Focus |
+| :--- | :--- | :--- |
+| `combined_soa/` | `gob-full.gob`, `gob-strict-all.gob`, `gob-strict-sqrt.gob`, `rust-strict.rs` | 4-col `SoaVec[f32]` fusion + `fma` + `select` + `rsqrt_approx` + `sum_reassoc` |
+| `nbody/` | `gob.gob`, `rust.rs` | 5-body gravitational N-body simulation (`STEPS = 50_000_000`) |
+| `spectral_norm/` | `gob.gob`, `rust.rs` | CLBG `spectral-norm` (`N = 2000`, `f64` `Vec` math) |
+| `sieve/` | `gob.gob`, `rust.rs` | Sieve of Eratosthenes (`N = 10_000_000`, packed `Vec[u8]`) |
+| `fannkuch_redux/` | `gob.gob`, `rust.rs` | CLBG `fannkuch-redux` (`N = 10`, permutation flips) |
+| `nqueen/` | `gob.gob`, `rust.rs` | Bitmask backtracking N-Queens (`N = 13`, zero heap allocation) |
+| `binary_trees/` | `gob.gob`, `rust.rs` | Recursive algebraic `enum Tree` (`MAX_DEPTH = 18`) |
+| `binary_trees_arena/` | `gob.gob`, `rust.rs` | Per-tree arena `binary_trees` (`MAX_DEPTH = 18`) |
 
-## Compiler Flags
+## Baseline Results
 
-- **Gobln (`combined_soa`):** `gob build --target native --opt-level O3 --target-cpu native`
-- **Rust (`combined_soa`):** `rustc -C opt-level=3 -C target-cpu=native`
-- **Suite (`run_suite_compare.py`):** Gobln uses `OptLevel::O2` by default; Rust runs both `-C opt-level=2` and `-C opt-level=3`.
-
-## `bench/combined_soa/`
-
-Exercises 4-column `SoaVec[f32]` Strymonas-style loop fusion (`.zip().zip().zip().map().write_col()`), single-rounding `fma`, branchless `select`, `rsqrt_approx()`, and `.sum_reassoc()` (`n = 100_000`, `4_000` steps).
-
-Reference results on `AMD Ryzen 5 5600G with Radeon Graphics` (`znver3`), LLVM `23.1.7`, `rustc 1.102.0-nightly`, `hyperfine --warmup 3 --runs 10`:
-
-- **`gob-strict-all` vs. `rust-strict`** (matching strict IEEE 754 `1.0 / sqrt(x)` and strict `.sum()`): `109.2 ms` vs. `108.5 ms` (`0.0` relative error across all 4 outputs, zero `NaN`/`inf`).
-- **`gob-full` vs. `rust-strict`** (opt-in `rsqrt_approx()` via `fdiv arcp afn` → `vrsqrtps` + NR1 on `x86_64`, `.sum_reassoc()` via `fadd reassoc`, and direct IEEE ordered `fcmp o*` inside fused loops): `88.2 ms` vs. `108.6 ms` (`1.231x` faster, `-18.8%`; `sum` relative delta `3.543e-07`, `vx[0]`/`vx[50000]`/`vx[99999]` bit-exact, zero `NaN`/`inf`).
+- **Pre-SIMD Baseline (`2027-01-03`):** [`bench/results/baseline_pre_simd_20270103.md`](results/baseline_pre_simd_20270103.md) ([JSON](results/baseline_pre_simd_20270103.json)).
 - Note: float ordering comparisons (`<`, `<=`, `>`, `>=`) use IEEE 754 ordered semantics inside fused loops (`NaN` comparisons return `false`) while preserving total-order semantics (`-Inf < finite < +Inf < NaN`) outside fused loops.
 
 ## Reproduce Locally
 
 ```sh
-# Combined SoA fusion benchmark (outputs written to /tmp/combined_soa_out)
-mkdir -p /tmp/combined_soa_out
-./target/release/gob build --target native --opt-level O3 --target-cpu native \
-  -o /tmp/combined_soa_out/gob-full bench/combined_soa/gob-full.gob
-./target/release/gob build --target native --opt-level O3 --target-cpu native \
-  -o /tmp/combined_soa_out/gob-strict-sqrt bench/combined_soa/gob-strict-sqrt.gob
-./target/release/gob build --target native --opt-level O3 --target-cpu native \
-  -o /tmp/combined_soa_out/gob-strict-all bench/combined_soa/gob-strict-all.gob
-rustc -C opt-level=3 -C target-cpu=native \
-  -o /tmp/combined_soa_out/rust-strict bench/combined_soa/rust-strict.rs
-
-hyperfine --warmup 3 --runs 10 \
-  /tmp/combined_soa_out/gob-full \
-  /tmp/combined_soa_out/gob-strict-sqrt \
-  /tmp/combined_soa_out/gob-strict-all \
-  /tmp/combined_soa_out/rust-strict
-
-# Or via the unified harness:
+python3 bench/run_suite_compare.py                # sieve, spectral_norm, fannkuch_redux, nqueen, combined_soa
 python3 bench/run_suite_compare.py --only combined_soa
+python3 bench/run_p1_bench.py                     # nbody (with Wasm/Native leak gate + energy checksum)
+python3 bench/run_binary_trees.py                 # recursive enum binary_trees
+python3 bench/run_binary_trees_arena.py           # per-tree arena binary_trees
 ```

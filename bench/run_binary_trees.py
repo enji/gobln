@@ -100,7 +100,7 @@ def find_tcmalloc_minimal(override: str | None) -> Path | None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Cross-language recursive-enum binary_trees benchmark harness.")
+    parser = argparse.ArgumentParser(description="Gobln vs. Rust recursive-enum binary_trees benchmark harness.")
     parser.add_argument("--baseline", type=Path, default=None, help="Optional prior benchmark JSON for read-only delta table.")
     parser.add_argument("--tcmalloc-lib", default=None, help="Optional path to libtcmalloc_minimal.so for LD_PRELOAD targets.")
     args = parser.parse_args()

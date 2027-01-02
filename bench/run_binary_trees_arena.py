@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-language `binary_trees_arena` benchmark harness.
+"""Gobln vs. Rust `binary_trees_arena` benchmark harness.
 
 Compares per-tree arena implementations (one Arena created and dropped per tree,
 `MIN_DEPTH=4`, `MAX_DEPTH=18`, matching `binary_trees` CLBG stdout):
